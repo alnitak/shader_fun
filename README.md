@@ -400,7 +400,7 @@ An in-depth interactive GLSL workstation and IDE:
 - **Channel Setup Dialog**: Configure channels interactively (select textures, audio files, mic inputs, buffers, or keyboard).
 - **Bundled Showcase**: Includes complex multi-pass, physics, and audio-reactive shaders stored in `example/shaders`:
   - *Colliding Balls* (`colliding_balls.json` — multi-pass 2D elastic collision physics with mouse-controlled blue ball, configurable `Common` parameters, and reactive GPU collision sound)
-  - *Bricks Game* (`Bricks_Game.json` — interactive breakout game with keyboard/mouse control and reactive GPU sound effects)
+  - *GPU Sound 3: Rain* (`GPU_sound3_Rain.json` — procedural rain synthesized in the `Sound` pass, with on/off switches for rain, wind and thunder, intensity, drop size, surface, closeness, wind and stereo parameters plus dedicated thunder controls (distance, claps, return strokes, length, decay, echo, brightness, width) in `Common`; ripples and lightning in the visuals stay in sync with the sound)
   - *Heartfelt* (procedural rainy window with texture channels and depth blur)
   - *Mouse Paint Eroded Mountains* (multi-pass ping-pong terrain simulation)
   - *Dancing Flutter* (multi-pass audio-reactive visualizer)
