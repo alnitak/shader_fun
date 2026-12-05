@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -532,7 +533,7 @@ String _cleanWebGlShaderError(String raw) {
   );
   logPart = logPart.replaceFirst(
     RegExp(
-      r'^Exception:\s*Failed to link shader program:\s*',
+      r'^Exception:\s*Failed to link (?:shader )?program:\s*',
       multiLine: false,
     ),
     '',
@@ -548,6 +549,53 @@ String _cleanWebGlShaderError(String raw) {
   }
 
   return cleaned.isNotEmpty ? cleaned.join('\n') : raw.trim();
+}
+
+/// A 1x1 target for [_throwIfPipelineFailed] to open a pass on.
+gpu.Texture? _probeTarget;
+
+/// Completes once the driver has finished building [pipeline], without
+/// blocking the page while it does.
+///
+/// WebGL2 compiles and links in the background where the browser has
+/// `KHR_parallel_shader_compile`, and reading the result early would wait for
+/// it on the main thread. Where the status cannot be polled the pipeline
+/// reports ready at once, and the wait happens in [_throwIfPipelineFailed].
+Future<void> _whenPipelineBuilt(gpu.RenderPipeline pipeline) async {
+  const pollInterval = Duration(milliseconds: 4);
+  final deadline = Stopwatch()..start();
+  while (!gpu.isPipelineReady(pipeline)) {
+    // Past this, wait on the result the blocking way rather than poll forever.
+    if (deadline.elapsed > const Duration(seconds: 30)) return;
+    await Future<void>.delayed(pollInterval);
+  }
+}
+
+/// Throws the compile or link error of [pipeline], if it has one.
+///
+/// Since flutter_scene 0.25 the WebGL2 backend only issues the compile and
+/// the link when shaders and pipelines are created, and reports a failure at
+/// the first draw that uses the program. A draw of no vertices is that draw:
+/// it makes the backend read the result, and draws nothing.
+void _throwIfPipelineFailed(gpu.RenderPipeline pipeline) {
+  final context = gpu.gpuContext;
+  final target = _probeTarget ??= context.createTexture(
+    gpu.StorageMode.devicePrivate,
+    1,
+    1,
+    enableRenderTargetUsage: true,
+    enableShaderReadUsage: false,
+  );
+  final commands = context.createCommandBuffer();
+  try {
+    final pass = commands.createRenderPass(
+      gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
+    );
+    pass.bindPipeline(pipeline);
+    pass.draw(0);
+  } finally {
+    commands.submit();
+  }
 }
 
 /// Web-compatible runtime shader compilation using browser WebGL2 engine.
@@ -657,6 +705,7 @@ Future<CompileResult> runImpellerCompile({
 
     // On Web, validate compilation and linking against the browser WebGL2 context
     if (kIsWeb) {
+      gpu.ensureGpuHostInstalled();
       final byteData = ByteData.sublistView(bundleBytes);
       final lib = await gpu.loadShaderLibraryFromBytesAsync(byteData);
       if (lib == null) {
@@ -668,8 +717,14 @@ Future<CompileResult> runImpellerCompile({
       final vert = lib['QuadVertex'];
       final frag = lib['ShaderFragment'];
       if (vert != null && frag != null) {
-        gpu.gpuContext.createRenderPipeline(vert, frag);
+        final pipeline = gpu.gpuContext.createRenderPipeline(vert, frag);
+        await _whenPipelineBuilt(pipeline);
+        _throwIfPipelineFailed(pipeline);
       }
+
+      // The renderer adopts the library just built, so the shaders are not
+      // compiled and linked a second time when it loads the bundle.
+      return CompileResult.success(bundleBytes, shaderLibrary: lib);
     }
 
     return CompileResult.success(bundleBytes);
