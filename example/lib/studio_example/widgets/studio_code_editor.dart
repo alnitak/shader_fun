@@ -30,6 +30,8 @@ class GlslCodeController extends CodeController {
     super.readOnly,
   }) {
     _isInitialized = true;
+    // Disable the autocomplete suggestions popup.
+    popupController.enabled = false;
     _normalizeFoldableBlocks();
     addListener(_normalizeFoldableBlocks);
   }
