@@ -167,11 +167,23 @@ abstract class AudioChannel extends ShaderChannel with listen.ChangeNotifier {
 }
 
 /// Audio channel backed by `flutter_soloud` for playing music files and generating FFT/Waveform textures.
+///
+/// The track plays through a mixing bus of its own, and the FFT and waveform
+/// are read from that bus. The texture therefore shows this track only, not
+/// whatever else the app or a Sound pass plays through SoLoud, and the
+/// engine's own visualization settings are left alone.
+///
+/// One track plays at a time: loading the audio of a channel releases the
+/// audio of the channels loaded before it. Nothing else of the app's SoLoud
+/// engine is touched (its other sounds, its global filters).
 class SoLoudAudioChannel extends AudioChannel {
   SoLoudAudioChannel({
     String? src,
     String? audioPath,
     this.audioName = 'Music Track',
+    this.loadMode = sl.LoadMode.memory,
+    this.fftSmoothing = 0.4,
+    this.fftAttack,
     super.filter = ChannelFilter.linear,
     super.wrap = ChannelWrap.clamp,
     super.vflip = false,
@@ -184,11 +196,35 @@ class SoLoudAudioChannel extends AudioChannel {
   String? get audioPath => src;
   final String audioName;
 
+  /// How the track is loaded. [sl.LoadMode.memory] decodes it whole up
+  /// front. [sl.LoadMode.disk] keeps the compressed bytes and decodes while
+  /// playing, which starts sooner and takes far less memory for a long track,
+  /// on the web as well since flutter_soloud 5.5.1.
+  final sl.LoadMode loadMode;
+
+  /// How much a falling FFT bin is smoothed over time: 0.0 follows the audio
+  /// at once, 1.0 never moves.
+  final double fftSmoothing;
+
+  /// How much a rising FFT bin is smoothed. Left null it equals
+  /// [fftSmoothing], the symmetric smoothing of the Web Audio `AnalyserNode`
+  /// that ShaderToy shaders are written against. `0.0` makes a beat show the
+  /// moment it sounds and sink back at [fftSmoothing].
+  ///
+  /// The smoothing is a setting of the SoLoud engine, shared by everything
+  /// that visualizes through it.
+  final double? fftAttack;
+
+  /// The channels whose audio is loaded. See the class comment.
+  static final Set<SoLoudAudioChannel> _loadedChannels = {};
+
   sl.SoundHandle? _soundHandle;
   sl.AudioSource? _audioSource;
+  sl.Bus? _bus;
   StreamSubscription<sl.AudioVisualizationData>? _vizSubscription;
   bool _isPlaying = false;
   double _playbackTime = 0.0;
+  int _initGeneration = 0;
 
   @override
   ChannelType get type => ChannelType.audio;
@@ -199,67 +235,169 @@ class SoLoudAudioChannel extends AudioChannel {
   @override
   double get time => _playbackTime;
 
-  /// Initializes flutter_soloud visualization and audio playback.
-  /// Supports network URLs (`http://`, `https://`), local files (`file://`, `/`), and assets.
-  Future<void> initAudio({String? assetPath, String? src}) async {
-    try {
-      final soloud = sl.SoLoud.instance;
-      if (!soloud.isInitialized) {
-        await soloud.init(renderAheadFrames: kSoLoudRenderAheadFrames);
-      }
+  void _onVisualizationData(sl.AudioVisualizationData data) {
+    final newFft =
+        data.fftData ?? (data.fft.isNotEmpty ? data.fft.first : null);
+    final newWave =
+        data.waveData ?? (data.wave.isNotEmpty ? data.wave.first : null);
+    updateAudioData(newFft: newFft, newWave: newWave);
+  }
 
+  /// Starts feeding the texture: from a bus of this channel's own when it
+  /// has a track to play through it ([ownBus]), from the engine output
+  /// otherwise, which is everything SoLoud plays.
+  void _startVisualization(sl.SoLoud soloud, {required bool ownBus}) {
+    _vizSubscription?.cancel();
+    _vizSubscription = null;
+    if (ownBus) {
+      try {
+        final bus = soloud.createMixingBus(name: 'shader_fun.audio');
+        _bus = bus;
+        bus.playOnEngine();
+        bus.setVisualizationEnabled(
+          true,
+          windowSize: kAudioTextureWidth,
+          kind: sl.VisualizationKind.waveAndFft,
+          channel: sl.VisualizationChannel.merged,
+        );
+        _vizSubscription = bus.audioVisualizationEvents.listen(
+          _onVisualizationData,
+        );
+      } catch (e) {
+        debugPrint(
+          '[SoLoudAudioChannel] No mixing bus ($e); visualizing the engine '
+          'output instead.',
+        );
+        _disposeBus();
+      }
+    }
+    if (_bus == null) {
       soloud.setVisualizationEnabled(
         true,
         windowSize: kAudioTextureWidth,
         kind: sl.VisualizationKind.waveAndFft,
         channel: sl.VisualizationChannel.merged,
       );
-      soloud.setFftSmoothing(0.4);
+      _vizSubscription = soloud.audioVisualizationEvents.listen(
+        _onVisualizationData,
+      );
+    }
+    soloud.setFftSmoothing(fftSmoothing, attack: fftAttack ?? fftSmoothing);
+  }
 
-      _vizSubscription?.cancel();
-      _vizSubscription = soloud.audioVisualizationEvents.listen((data) {
-        final newFft =
-            data.fftData ?? (data.fft.isNotEmpty ? data.fft.first : null);
-        final newWave =
-            data.waveData ?? (data.wave.isNotEmpty ? data.wave.first : null);
-        updateAudioData(newFft: newFft, newWave: newWave);
-      });
+  void _disposeBus() {
+    final bus = _bus;
+    _bus = null;
+    if (bus == null) return;
+    try {
+      bus.dispose();
+    } catch (_) {}
+  }
+
+  /// Stops this channel's track and frees its source and bus. The channel
+  /// stays usable: [initAudio] or [resume] load the track again.
+  Future<void> releaseAudio() async {
+    _initGeneration++;
+    _loadedChannels.remove(this);
+    await _vizSubscription?.cancel();
+    _vizSubscription = null;
+    final soloud = sl.SoLoud.instance;
+    final handle = _soundHandle;
+    final source = _audioSource;
+    _soundHandle = null;
+    _audioSource = null;
+    _isPlaying = false;
+    if (soloud.isInitialized) {
+      if (handle != null) {
+        try {
+          await soloud.stop(handle);
+        } catch (_) {}
+      }
+      if (source != null) {
+        try {
+          await soloud.disposeSource(source);
+        } catch (_) {}
+      }
+    }
+    _disposeBus();
+  }
+
+  /// Releases the audio of every channel that has some loaded. Called when a
+  /// project is replaced, whose channels are not disposed with it.
+  static Future<void> releaseAllAudio() async {
+    for (final channel in _loadedChannels.toList()) {
+      await channel.releaseAudio();
+    }
+  }
+
+  /// Initializes flutter_soloud visualization and audio playback.
+  /// Supports network URLs (`http://`, `https://`), local files (`file://`, `/`), and assets.
+  Future<void> initAudio({String? assetPath, String? src}) async {
+    final generation = ++_initGeneration;
+    try {
+      final soloud = sl.SoLoud.instance;
+      if (!soloud.isInitialized) {
+        await soloud.init(renderAheadFrames: kSoLoudRenderAheadFrames);
+      }
 
       final targetPath = src ?? assetPath ?? this.src;
-      if (targetPath != null && targetPath.isNotEmpty) {
-        await soloud.disposeAllSources();
-
-        if (targetPath.startsWith('http://') ||
-            targetPath.startsWith('https://')) {
-          _audioSource = await soloud.loadUrl(targetPath);
-        } else if (targetPath.startsWith('file://') ||
-            targetPath.startsWith('/') ||
-            RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(targetPath)) {
-          final clean = targetPath.startsWith('file://')
-              ? Uri.parse(targetPath).toFilePath()
-              : targetPath;
-          _audioSource = await soloud.loadFile(clean);
-        } else {
-          var assetToLoad = targetPath;
-          if (!assetToLoad.startsWith('assets/') &&
-              !assetToLoad.startsWith('packages/') &&
-              !assetToLoad.contains('/')) {
-            assetToLoad = 'assets/audio/$assetToLoad';
-          }
-          _audioSource = await soloud.loadAsset(assetToLoad);
+      if (targetPath == null || targetPath.isEmpty) {
+        // No track of its own: the channel shows what the app plays.
+        if (generation == _initGeneration && _vizSubscription == null) {
+          _startVisualization(soloud, ownBus: false);
         }
-
-        _soundHandle = soloud.play(_audioSource!, looping: true);
-        _isPlaying = true;
-        soloud.setVisualizationEnabled(
-          true,
-          windowSize: kAudioTextureWidth,
-          kind: sl.VisualizationKind.waveAndFft,
-          channel: sl.VisualizationChannel.merged,
-        );
+        return;
       }
+
+      // One track at a time: the channels loaded so far give theirs up, and
+      // so does this one before loading again.
+      for (final channel in _loadedChannels.toList()) {
+        await channel.releaseAudio();
+      }
+      await releaseAudio();
+      final loadGeneration = ++_initGeneration;
+      if (isDisposed) return;
+
+      final sl.AudioSource source;
+      if (targetPath.startsWith('http://') ||
+          targetPath.startsWith('https://')) {
+        source = await soloud.loadUrl(targetPath, mode: loadMode);
+      } else if (targetPath.startsWith('file://') ||
+          targetPath.startsWith('/') ||
+          RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(targetPath)) {
+        final clean = targetPath.startsWith('file://')
+            ? Uri.parse(targetPath).toFilePath()
+            : targetPath;
+        source = await soloud.loadFile(clean, mode: loadMode);
+      } else {
+        var assetToLoad = targetPath;
+        if (!assetToLoad.startsWith('assets/') &&
+            !assetToLoad.startsWith('packages/') &&
+            !assetToLoad.contains('/')) {
+          assetToLoad = 'assets/audio/$assetToLoad';
+        }
+        source = await soloud.loadAsset(assetToLoad, mode: loadMode);
+      }
+
+      // Superseded while loading: another load, a release or a dispose.
+      if (loadGeneration != _initGeneration || isDisposed) {
+        try {
+          await soloud.disposeSource(source);
+        } catch (_) {}
+        return;
+      }
+
+      _audioSource = source;
+      _loadedChannels.add(this);
+      _startVisualization(soloud, ownBus: true);
+      final bus = _bus;
+      _soundHandle = bus != null
+          ? bus.play(source, looping: true)
+          : soloud.play(source, looping: true);
+      _isPlaying = true;
     } catch (e) {
       // Fallback to synthetic waves if audio device is unavailable
+      debugPrint('[SoLoudAudioChannel] initAudio failed: $e');
       _isPlaying = false;
     }
   }
@@ -302,18 +440,9 @@ class SoLoudAudioChannel extends AudioChannel {
   @override
   void dispose() {
     if (isDisposed) return;
-    _vizSubscription?.cancel();
-    _vizSubscription = null;
-    if (_soundHandle != null) {
-      try {
-        sl.SoLoud.instance.stop(_soundHandle!);
-      } catch (_) {}
-    }
-    if (_audioSource != null) {
-      try {
-        sl.SoLoud.instance.disposeSource(_audioSource!);
-      } catch (_) {}
-    }
+    // The engine's own visualization, when this channel fell back to it, is
+    // left enabled: it may be the app's.
+    unawaited(releaseAudio());
     super.dispose();
   }
 }

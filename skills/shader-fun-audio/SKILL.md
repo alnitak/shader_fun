@@ -82,6 +82,13 @@ await controller.loadProject(project);
 controller.play();
 ```
 
+The channel plays its track through a SoLoud mixing bus of its own and builds its texture from that bus, so other sounds the app plays through `flutter_soloud` neither show up in the texture nor get stopped when a track loads. One `SoLoudAudioChannel` track plays at a time.
+
+Optional parameters:
+- `loadMode`: `LoadMode.memory` (default, decoded up front) or `LoadMode.disk` (decoded while playing: starts sooner and takes far less memory for long tracks, on the web too).
+- `fftSmoothing` (default `0.4`): how slowly a falling FFT bin sinks, 0.0 to 1.0.
+- `fftAttack`: how slowly a rising bin climbs. Left out it equals `fftSmoothing`, the symmetric smoothing ShaderToy shaders expect; `0.0` makes beats show the moment they sound. The smoothing is a global SoLoud setting.
+
 Transport controls for `SoLoudAudioChannel`:
 ```dart
 final audioChannel = pass.getChannel(0) as SoLoudAudioChannel?;

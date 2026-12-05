@@ -5,7 +5,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' as flutter_foundation;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_soloud/flutter_soloud.dart' as sl;
 import 'package:listen/listen.dart' as listen;
 
 import '../audio/sound_pass_engine.dart';
@@ -514,10 +513,11 @@ class ShaderController
     int? activePassIndex,
   }) async {
     _rewindGeneration++;
+    // The outgoing project's channels are not disposed with it (it may be
+    // loaded again), so their tracks are stopped here. Only shader_fun's own
+    // sources go: the app's other SoLoud sounds and filters stay as they are.
     try {
-      if (sl.SoLoud.instance.isInitialized) {
-        await sl.SoLoud.instance.disposeAllSources();
-      }
+      await SoLoudAudioChannel.releaseAllAudio();
     } catch (_) {}
     try {
       _soundPassEngine?.stop();
