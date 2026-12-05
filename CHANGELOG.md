@@ -1,3 +1,14 @@
+## Unreleased
+- feat: draws through the GPU layer of flutter_scene 0.25 (`scene_core`), on Impeller, WebGL2 and now WebGPU
+- feat(web): opt-in WebGPU backend (`--dart-define=flutter_scene.webgpu=true`). The build hook translates the app's shaders to WGSL when `flutter_scene_webgpu: true` is set under `hooks: user_defines:`; GLSL edited at runtime still needs WebGL2
+- feat: `SoLoudAudioChannel` plays and visualizes through a SoLoud mixing bus of its own, so the audio texture shows its track alone and loading a track no longer stops the app's other sounds or resets its global filters. New `loadMode`, `fftSmoothing` and `fftAttack` options (flutter_soloud 5.5.1)
+- fix(web): a GLSL error is reported by `compile` / `compileAllPasses` again. WebGL2 compiles and links in the background since flutter_scene 0.24.5, and the error only reached the console at the first draw
+- fix(web): the hash that names a pre-built shader came out different under dart2js than in the build hook
+- fix: `iDate` stood still while playing; `iChannelResolution[n].z` is 1.0 as on ShaderToy; two passes with a texture in the same channel slot no longer share one; GPU textures and buffers are released when replaced
+- fix: a `compileAllPasses` call made while another is running takes over from it, and the controller's own first compile no longer runs beside one the app asks for right after constructing it
+- perf: the passes of a project compile side by side; a frame binds from cached slots with no per-frame scan of the shader source and far fewer allocations; audio and keyboard textures are uploaded only when they change; on the web a frame's image is taken synchronously, as on native
+- build hook: files left by shaders that are gone from the package are deleted from `flutter_scene_generated/`
+
 ## 1.0.3 (24 Nov 2026)
 - Feed reactive sound passes through a flutter_soloud realtime stream
 - fix GPU sound pass failing to compile on JavaScript web builds
