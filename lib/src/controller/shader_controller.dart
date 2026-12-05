@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' as flutter_foundation;
@@ -52,10 +53,22 @@ class ShaderController
       }
     }
     _bindAudioChannelListener();
-    _initProjectChannels();
+    unawaited(_initInitialChannels());
 
     // Perform initial compilation in background for all passes
     compileAllPasses();
+  }
+
+  /// Loads the initial project's channels alongside its first compile. A
+  /// texture that arrives after the first frame was drawn would not show
+  /// while paused, so the frame is drawn again once it is there.
+  Future<void> _initInitialChannels() async {
+    final uploadsBefore = _textureUploadCount;
+    await _initProjectChannels();
+    if (_isDisposed || isPlaying || isCompiling) return;
+    if (_textureUploadCount != uploadsBefore) {
+      unawaited(renderSingleFrame());
+    }
   }
 
   TickerProvider? _vsync;
@@ -90,7 +103,16 @@ class ShaderController
 
   // Frame timing calculation
   double _lastTimestamp = 0.0;
-  final List<double> _fpsHistory = [];
+
+  /// The frame rates of the last frames, as a ring, averaged into
+  /// `iFrameRate`.
+  static const int _fpsWindow = 20;
+  final Float64List _fpsSamples = Float64List(_fpsWindow);
+  int _fpsSampleCount = 0;
+  int _fpsCursor = 0;
+
+  /// Textures handed to the GPU so far.
+  int _textureUploadCount = 0;
 
   // Getters
   ShaderProject get project => _project;
@@ -161,8 +183,16 @@ class ShaderController
         (p) => p.enabled && p.type != PassType.common,
       );
 
-      final compiledBundles =
-          <({PassType passType, Uint8List bundleBytes, String fullCode})>[];
+      // Every pass is handed to the compiler before any result is awaited,
+      // so the passes compile side by side: one `impellerc` process each on
+      // desktop, and on the web the driver's parallel shader compiles. Each
+      // call still captures the custom uniform slots as they stand after its
+      // own pass registered, which is what the pre-built bundle hashes
+      // assume.
+      final pending =
+          <
+            ({ShaderPass pass, String fullCode, Future<CompileResult> result})
+          >[];
 
       for (final pass in visualPasses) {
         if (pass.code.trim().isEmpty) continue;
@@ -185,36 +215,46 @@ class ShaderController
           }
         }
 
-        final result = await ImpellerCompiler.compile(
-          shaderGlsl: pass.code,
-          vertexGlsl: pass.vertexCode,
-          commonGlsl: commonCode,
-          passType: pass.type,
-          mode: pass.mode,
-          customUniformSlots: _uniforms.customSlots,
-        );
-        if (!result.isSuccess) {
-          if (!_isDisposed) {
-            lastErrorNotifier.value =
-                '${pass.name}: ${result.errorMessage ?? "Shader compilation failed"}';
-            notifyListeners();
-          }
-          flutter_foundation.debugPrint(
-            'Shader error in ${pass.name}: ${result.errorMessage}',
-          );
-          return false;
-        }
+        final fullCode = (commonCode != null && commonCode.isNotEmpty)
+            ? '$commonCode\n${pass.code}'
+            : pass.code;
+        pending.add((
+          pass: pass,
+          fullCode: fullCode,
+          result:
+              ImpellerCompiler.compile(
+                shaderGlsl: pass.code,
+                vertexGlsl: pass.vertexCode,
+                commonGlsl: commonCode,
+                passType: pass.type,
+                mode: pass.mode,
+                customUniformSlots: _uniforms.customSlots,
+              ).then<CompileResult>(
+                (result) => result,
+                onError: (Object e) =>
+                    CompileResult.error('Compilation exception: $e'),
+              ),
+        ));
+      }
 
-        if (result.bundleBytes != null) {
-          final fullCode = (commonCode != null && commonCode.isNotEmpty)
-              ? '$commonCode\n${pass.code}'
-              : pass.code;
-          compiledBundles.add((
-            passType: pass.type,
-            bundleBytes: result.bundleBytes!,
-            fullCode: fullCode,
-          ));
+      final results = await Future.wait([
+        for (final entry in pending) entry.result,
+      ]);
+
+      // Report the first failure in pass order, as a sequential compile did.
+      for (int i = 0; i < pending.length; i++) {
+        final result = results[i];
+        if (result.isSuccess) continue;
+        final pass = pending[i].pass;
+        if (!_isDisposed) {
+          lastErrorNotifier.value =
+              '${pass.name}: ${result.errorMessage ?? "Shader compilation failed"}';
+          notifyListeners();
         }
+        flutter_foundation.debugPrint(
+          'Shader error in ${pass.name}: ${result.errorMessage}',
+        );
+        return false;
       }
 
       if (_isDisposed) return false;
@@ -223,11 +263,11 @@ class ShaderController
         if (_isDisposed) return false;
       }
 
-      for (final b in compiledBundles) {
-        await _renderer.loadShaderBundle(
-          b.bundleBytes,
-          passType: b.passType,
-          activeCode: b.fullCode,
+      for (int i = 0; i < pending.length; i++) {
+        await _renderer.loadCompiledShader(
+          results[i],
+          passType: pending[i].pass.type,
+          activeCode: pending[i].fullCode,
         );
       }
 
@@ -342,16 +382,14 @@ class ShaderController
       if (!_isDisposed) {
         lastErrorNotifier.value = null;
       }
-      if (result.bundleBytes != null) {
-        final fullCode = (commonCode != null && commonCode.isNotEmpty)
-            ? '$commonCode\n$codeToCompile'
-            : codeToCompile;
-        await _renderer.loadShaderBundle(
-          result.bundleBytes!,
-          passType: targetPass?.type ?? PassType.image,
-          activeCode: fullCode,
-        );
-      }
+      final fullCode = (commonCode != null && commonCode.isNotEmpty)
+          ? '$commonCode\n$codeToCompile'
+          : codeToCompile;
+      await _renderer.loadCompiledShader(
+        result,
+        passType: targetPass?.type ?? PassType.image,
+        activeCode: fullCode,
+      );
 
       if (_isDisposed) return false;
       await renderSingleFrame(force: true);
@@ -630,6 +668,9 @@ class ShaderController
     await _uploadTextureChannel(channelIndex, channel);
 
     targetPass.setChannel(channelIndex, channel);
+    if (!isPlaying) {
+      unawaited(renderSingleFrame());
+    }
     notifyListeners();
   }
 
@@ -712,7 +753,11 @@ class ShaderController
       } else if (channel is MicAudioChannel) {
         channel.startListening();
       } else if (channel is TextureChannel) {
-        _uploadTextureChannel(channelIndex, channel);
+        _uploadTextureChannel(channelIndex, channel).then((_) {
+          if (!_isDisposed && !isPlaying) {
+            renderSingleFrame();
+          }
+        });
       } else if (channel == null) {
         _renderer.gpuRenderer.removeTextureChannel(channelIndex);
       }
@@ -895,7 +940,8 @@ class ShaderController
     _uniforms.date = DateTime.now();
     _uniforms.channelTime = List<double>.filled(4, 0.0);
     _lastTimestamp = 0.0;
-    _fpsHistory.clear();
+    _fpsSampleCount = 0;
+    _fpsCursor = 0;
     _renderer.clearAudio();
     _keyboard.reset();
     _renderer.gpuRenderer.clearPingPongBuffers();
@@ -1038,14 +1084,18 @@ class ShaderController
     }
 
     if (dt > 0.0) {
-      final currentFps = 1.0 / dt;
-      _fpsHistory.add(currentFps);
-      if (_fpsHistory.length > 20) {
-        _fpsHistory.removeAt(0);
+      _fpsSamples[_fpsCursor] = 1.0 / dt;
+      _fpsCursor = (_fpsCursor + 1) % _fpsWindow;
+      if (_fpsSampleCount < _fpsWindow) _fpsSampleCount++;
+      double sum = 0.0;
+      for (int i = 0; i < _fpsSampleCount; i++) {
+        sum += _fpsSamples[i];
       }
-      final avgFps = _fpsHistory.reduce((a, b) => a + b) / _fpsHistory.length;
-      _uniforms.frameRate = avgFps;
+      _uniforms.frameRate = sum / _fpsSampleCount;
     }
+
+    // iDate is the wall clock, so it keeps running while the shader plays.
+    _uniforms.date = DateTime.now();
 
     final audioChannel = _findActiveAudioChannel();
     if (audioChannel is SoLoudAudioChannel) {
@@ -1166,18 +1216,27 @@ class ShaderController
     }
 
     if (rawRgba != null && w != null && h != null) {
+      // The GPU may still be starting up: WebGPU acquires its device
+      // asynchronously, and a texture uploaded before that would be dropped.
+      if (!await _renderer.gpuRenderer.ensureInitialized()) return;
+      if (_isDisposed || channel.isDisposed) return;
+
       // In shaders, vflip = true (the default) displays textures right-side up,
       // while vflip = false inverts the texture vertically. Because st_texture
       // inverts sampling Y (1.0 - uv.y) to match Impeller/Metal/Vulkan top-left
       // origins, uploading rawRgba as-is corresponds to right-side up (vflip = true).
       // When vflip = false, we invert the vertical rows to display it upside down.
       final bytesToUpload = channel.vflip ? rawRgba : flipY(rawRgba, w, h);
-      _renderer.gpuRenderer.uploadTextureChannel(
+      // Stored per channel, so two passes can hold different images in the
+      // same iChannel slot.
+      final texture = _renderer.gpuRenderer.uploadTextureChannel(
         channelIndex,
         bytesToUpload,
         w,
         h,
+        channel: channel,
       );
+      if (texture != null) _textureUploadCount++;
     }
   }
 
@@ -1194,9 +1253,22 @@ class ShaderController
   }
 
   void _onAudioDataUpdated() {
+    // While the ticker runs, its next tick draws the new audio data. Drawing
+    // here as well would add frames between ticks: wasted GPU work, and
+    // feedback buffers stepped more than once per displayed frame.
+    if (_ticker?.isActive ?? false) return;
     if (isPlaying && !_isRendering && !_isDisposed) {
       renderSingleFrame();
     }
+  }
+
+  bool _projectUsesKeyboard() {
+    for (final pass in _project.passes) {
+      for (final channel in pass.channels) {
+        if (channel is KeyboardChannel) return true;
+      }
+    }
+    return false;
   }
 
   AudioChannel? _findActiveAudioChannel() {
@@ -1238,9 +1310,7 @@ class ShaderController
       if (audio == null) {
         _renderer.clearAudio();
       }
-      final hasKeyboard = _project.passes.any(
-        (p) => p.channels.any((c) => c is KeyboardChannel),
-      );
+      final hasKeyboard = _projectUsesKeyboard();
       if (!hasKeyboard) {
         _renderer.clearKeyboard();
       }
@@ -1250,6 +1320,7 @@ class ShaderController
         activePass: activePass,
         activeAudioChannel: audio,
         keyboardData: hasKeyboard ? _keyboard.pixelData : null,
+        keyboardRevision: hasKeyboard ? _keyboard.revision : null,
       );
       _keyboard.endFrame();
       if (_isDisposed) {

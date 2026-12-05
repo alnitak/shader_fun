@@ -44,9 +44,10 @@ const int kReactiveSoundChunkSizeBytes = kReactiveSoundChunkSamples * 2 * 4;
 /// stream: a lock-free ring that never pauses the voice to buffer, and fades
 /// to silence instead when a chunk arrives late.
 ///
-/// NOTE (Web): On Flutter Web (`dart:ui`), [ui.ImageByteFormat.rawExtendedRgba128] is not
-/// available yet. As a result, [ui.ImageByteFormat.rawStraightRgba] (8-bit UNorm) is used as
-/// a fallback, which can introduce background noise or distortion due to 8-bit quantization.
+/// On the web the samples are read back from the GPU as 32-bit floats, as
+/// on native, through the backend's own texture readback. Only a device that
+/// cannot render to a float texture falls back to 8 bits per sample, which
+/// adds quantization noise.
 class SoundPassEngine {
   SoundPassEngine({
     this._renderer,

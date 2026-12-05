@@ -36,10 +36,15 @@ abstract class AudioChannel extends ShaderChannel with listen.ChangeNotifier {
 
   ui.Image? _cachedTextureImage;
   bool _textureDirty = true;
+  int _dataVersion = 0;
 
   Float32List get fftData => _fftData;
   Float32List get waveData => _waveData;
   Uint8List get pixelData => _pixelData;
+
+  /// Changes every time [pixelData] is rewritten, so a consumer can tell
+  /// whether the texture it uploaded is still current.
+  int get dataVersion => _dataVersion;
 
   @override
   ui.Size get resolution =>
@@ -99,6 +104,7 @@ abstract class AudioChannel extends ShaderChannel with listen.ChangeNotifier {
     }
 
     _textureDirty = true;
+    _dataVersion++;
   }
 
   /// Updates the FFT and Waveform data from incoming audio samples.
@@ -328,6 +334,10 @@ class MicAudioChannel extends AudioChannel {
   StreamSubscription<rec.AudioVisualizationData>? _vizSubscription;
   bool _isRecording = false;
 
+  // Scratch for the gain applied to each visualization packet.
+  Float32List _boostedFft = Float32List(0);
+  Float32List _boostedWave = Float32List(0);
+
   @override
   ChannelType get type => ChannelType.mic;
 
@@ -371,7 +381,10 @@ class MicAudioChannel extends AudioChannel {
 
           Float32List? boostedFft;
           if (rawFft != null) {
-            boostedFft = Float32List(rawFft.length);
+            if (_boostedFft.length != rawFft.length) {
+              _boostedFft = Float32List(rawFft.length);
+            }
+            boostedFft = _boostedFft;
             for (int i = 0; i < rawFft.length; i++) {
               boostedFft[i] = (rawFft[i] * micGain).clamp(0.0, 1.0);
             }
@@ -379,16 +392,16 @@ class MicAudioChannel extends AudioChannel {
 
           Float32List? boostedWave;
           if (rawWave != null) {
-            boostedWave = Float32List(rawWave.length);
+            if (_boostedWave.length != rawWave.length) {
+              _boostedWave = Float32List(rawWave.length);
+            }
+            boostedWave = _boostedWave;
             for (int i = 0; i < rawWave.length; i++) {
               boostedWave[i] = (rawWave[i] * micGain).clamp(-1.0, 1.0);
             }
           }
 
-          updateAudioData(
-            newFft: boostedFft ?? rawFft,
-            newWave: boostedWave ?? rawWave,
-          );
+          updateAudioData(newFft: boostedFft, newWave: boostedWave);
         },
         onError: (e) {
           debugPrint('[MicAudioChannel] Error in visualization stream: $e');

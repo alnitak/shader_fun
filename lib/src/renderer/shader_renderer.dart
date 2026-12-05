@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import '../channels/audio_texture_provider.dart';
+import '../compiler/impeller_compiler.dart' show CompileResult;
 import '../core/shader_pass.dart';
 import '../core/common_uniforms.dart';
 import 'compositor_renderer.dart';
@@ -38,6 +39,20 @@ class ShaderRenderer {
     );
   }
 
+  /// Installs what a successful compile produced as the pipeline of
+  /// [passType], whichever form the [result] carries it in.
+  Future<bool> loadCompiledShader(
+    CompileResult result, {
+    PassType passType = PassType.image,
+    String? activeCode,
+  }) {
+    return _gpuRenderer.loadCompiledShader(
+      result,
+      passType: passType,
+      activeCode: activeCode,
+    );
+  }
+
   void resize(int newWidth, int newHeight) {
     if (newWidth <= 0 || newHeight <= 0) return;
     if (_width == newWidth && _height == newHeight) return;
@@ -49,22 +64,31 @@ class ShaderRenderer {
   }
 
   /// Renders a single frame and returns the resulting [ui.Image].
+  ///
+  /// [keyboardRevision] identifies the contents of [keyboardData]; the
+  /// keyboard texture is uploaded again only when it changes.
   Future<ui.Image?> renderFrame({
     required CommonUniforms uniforms,
     required List<ShaderPass> passes,
     ShaderPass? activePass,
     AudioChannel? activeAudioChannel,
     Uint8List? keyboardData,
+    int? keyboardRevision,
   }) async {
-    // 1. If Flutter GPU is supported on this device, execute on GPU
-    if (_gpuRenderer.isGpuAvailable) {
-      if (activeAudioChannel != null) {
-        _gpuRenderer.uploadAudioTexture(activeAudioChannel);
-      } else {
+    // 1. If Flutter GPU is supported on this device, execute on GPU. A
+    // backend that is still starting up (WebGPU acquiring its device) yields
+    // no frame yet rather than the CPU fallback.
+    if (_gpuRenderer.isGpuAvailable || _gpuRenderer.isInitializing) {
+      // The audio texture itself is uploaded by the GPU renderer, once per
+      // frame and only when the channel has new data.
+      if (activeAudioChannel == null) {
         _gpuRenderer.clearAudioTexture();
       }
       if (keyboardData != null) {
-        _gpuRenderer.uploadKeyboardTexture(keyboardData);
+        _gpuRenderer.uploadKeyboardTexture(
+          keyboardData,
+          revision: keyboardRevision,
+        );
       }
       final gpuImage = await _gpuRenderer.renderFrame(
         uniforms: uniforms,

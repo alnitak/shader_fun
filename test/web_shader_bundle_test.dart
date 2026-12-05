@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flat_buffers/flat_buffers.dart' as fb;
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/web/shader_bundle_generated.dart' as sbg;
+import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as sbg;
 import 'package:shader_fun/src/compiler/compile_process_web.dart'
     as web_compiler;
 import 'package:shader_fun/src/core/shader_pass.dart';

@@ -2,18 +2,46 @@ import 'dart:typed_data';
 
 import '../core/shader_types.dart';
 
-/// Result of an `impellerc` shader compilation.
+/// Result of a shader compilation.
+///
+/// A success carries the compiled shaders in one of two forms: the bytes of a
+/// `.shaderbundle` ([bundleBytes]), or the asset key of a bundle the build
+/// compiled ahead of time ([bundleAssetKey]).
 class CompileResult {
-  const CompileResult.success(this.bundleBytes)
+  /// The shaders compiled to the `.shaderbundle` in [bundleBytes].
+  const CompileResult.success(Uint8List this.bundleBytes, {this.shaderLibrary})
     : isSuccess = true,
+      bundleAssetKey = null,
       errorMessage = null;
 
-  const CompileResult.error(this.errorMessage)
+  /// The shaders are the pre-built bundle asset at [bundleAssetKey], to be
+  /// loaded by key. The WebGPU backend runs shaders only this way, from the
+  /// WGSL the build generated next to the bundle.
+  const CompileResult.prebuilt(String this.bundleAssetKey, {this.shaderLibrary})
+    : isSuccess = true,
+      bundleBytes = null,
+      errorMessage = null;
+
+  const CompileResult.error(String this.errorMessage)
     : isSuccess = false,
-      bundleBytes = null;
+      bundleBytes = null,
+      bundleAssetKey = null,
+      shaderLibrary = null;
 
   final bool isSuccess;
+
+  /// The compiled `.shaderbundle`, unless the result names a pre-built one.
   final Uint8List? bundleBytes;
+
+  /// The asset key of the pre-built `.shaderbundle`, when the result is one.
+  final String? bundleAssetKey;
+
+  /// The GPU shader library the compiler built while checking the shaders,
+  /// where compiling happens on the GPU the app draws with (the web). The
+  /// renderer adopts it rather than building the same shaders a second time.
+  /// Opaque outside the renderer.
+  final Object? shaderLibrary;
+
   final String? errorMessage;
 }
 
@@ -65,10 +93,32 @@ void main() {
     return _frameInfoMembersRegex.hasMatch(clean);
   }
 
+  static final List<RegExp> _channelRegexes = List<RegExp>.generate(
+    4,
+    (i) => RegExp('\\biChannel$i\\b'),
+    growable: false,
+  );
+
   /// Returns true if [code] references `iChannel$channelIndex` outside of comments.
   static bool shaderUsesChannel(String code, int channelIndex) {
     final clean = code.replaceAll(_commentRegex, '');
+    if (channelIndex >= 0 && channelIndex < _channelRegexes.length) {
+      return _channelRegexes[channelIndex].hasMatch(clean);
+    }
     return RegExp('\\biChannel$channelIndex\\b').hasMatch(clean);
+  }
+
+  /// The channels [code] references outside of comments, as a bit mask: bit N
+  /// is set when `iChannelN` appears. Scans [code] once for all four.
+  static int channelUsageMask(String code) {
+    // No channel can be named in source that never spells the prefix.
+    if (!code.contains('iChannel')) return 0;
+    final clean = code.replaceAll(_commentRegex, '');
+    var mask = 0;
+    for (int i = 0; i < _channelRegexes.length; i++) {
+      if (_channelRegexes[i].hasMatch(clean)) mask |= 1 << i;
+    }
+    return mask;
   }
 
   static final _customUniformRegex = RegExp(

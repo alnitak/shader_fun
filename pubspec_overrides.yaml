@@ -1,0 +1,23 @@
+# Temporary, until flutter_scene 0.25 is on pub.dev.
+#
+# pubspec.yaml takes flutter_scene from the sibling checkout
+# (../flutter_scene). That checkout is a pub workspace whose packages depend on
+# one another by versions that are not published yet, so each of them is
+# resolved from the same checkout here.
+#
+# Once flutter_scene 0.25 is published: delete this file (and the one in
+# example/), and put `flutter_scene: ^0.25.0` and `scene_core: ^0.25.0` back in
+# pubspec.yaml.
+dependency_overrides:
+  flutter_scene_3d:
+    path: ../flutter_scene/packages/flutter_scene_3d
+  flutter_scene_core:
+    path: ../flutter_scene/packages/flutter_scene_core
+  scene:
+    path: ../flutter_scene/packages/scene
+  scene_core:
+    path: ../flutter_scene/packages/scene_core
+  scene_text:
+    path: ../flutter_scene/packages/scene_text
+  scene_world_3d:
+    path: ../flutter_scene/packages/scene_world_3d
