@@ -54,8 +54,13 @@ class ShaderController
     _bindAudioChannelListener();
     unawaited(_initInitialChannels());
 
-    // Perform initial compilation in background for all passes
-    compileAllPasses();
+    // Perform initial compilation in background for all passes. It waits
+    // for the end of the current turn: a caller who asks for a compile right
+    // after constructing the controller then gets that one compile, where
+    // starting here would have run two side by side.
+    scheduleMicrotask(() {
+      if (!_isDisposed && _compileAllGeneration == 0) compileAllPasses();
+    });
   }
 
   /// Loads the initial project's channels alongside its first compile. A
@@ -170,8 +175,24 @@ class ShaderController
     return compilePass(pass, codeOverride: codeToCompile);
   }
 
+  /// Counts the [compileAllPasses] calls, so a call can tell that a later
+  /// one has taken over.
+  int _compileAllGeneration = 0;
+  Future<bool>? _latestCompileAll;
+
   /// Compiles all enabled visual passes in the project (Buffer A..D, Image).
-  Future<bool> compileAllPasses() async {
+  ///
+  /// A call made while an earlier one is still compiling takes over from it:
+  /// the earlier call installs nothing and completes with the result of the
+  /// later one, so the controller always ends on the code as it last was.
+  Future<bool> compileAllPasses() {
+    final generation = ++_compileAllGeneration;
+    return _latestCompileAll = _compileAllPasses(generation);
+  }
+
+  Future<bool> _compileAllPasses(int generation) async {
+    bool superseded() => generation != _compileAllGeneration;
+
     isCompilingNotifier.value = true;
     notifyListeners();
 
@@ -239,6 +260,8 @@ class ShaderController
       final results = await Future.wait([
         for (final entry in pending) entry.result,
       ]);
+      if (_isDisposed) return false;
+      if (superseded()) return await _latestCompileAll!;
 
       // Report the first failure in pass order, as a sequential compile did.
       for (int i = 0; i < pending.length; i++) {
@@ -256,11 +279,11 @@ class ShaderController
         return false;
       }
 
-      if (_isDisposed) return false;
       while (_activeRenderFuture != null) {
         await _activeRenderFuture;
         if (_isDisposed) return false;
       }
+      if (superseded()) return await _latestCompileAll!;
 
       for (int i = 0; i < pending.length; i++) {
         await _renderer.loadCompiledShader(
@@ -271,6 +294,7 @@ class ShaderController
       }
 
       if (_isDisposed) return false;
+      if (superseded()) return await _latestCompileAll!;
       lastErrorNotifier.value = null;
 
       // Reset playback state right before Frame 0 so buffers always initialize
@@ -305,7 +329,8 @@ class ShaderController
       flutter_foundation.debugPrint('Compilation exception: $e');
       return false;
     } finally {
-      if (!_isDisposed) {
+      // A call that was taken over leaves the flag to the one still running.
+      if (!_isDisposed && !superseded()) {
         isCompilingNotifier.value = false;
         notifyListeners();
       }
@@ -1133,13 +1158,19 @@ class ShaderController
   }
 
   Future<void> _initProjectChannels() async {
-    for (final pass in _project.passes) {
+    final project = _project;
+    // A channel takes a while to load, and by then the controller may have
+    // been disposed, or given another project whose channels are loading.
+    bool stale() => _isDisposed || !identical(project, _project);
+
+    for (final pass in project.passes) {
       for (int i = 0; i < pass.channels.length; i++) {
         final ch = pass.channels[i];
         if (ch is SoLoudAudioChannel) {
           if (ch.src != null && ch.src!.isNotEmpty) {
             try {
               await ch.initAudio(src: ch.src);
+              if (stale()) return;
               if (!isPlaying) {
                 await ch.pause();
               }
@@ -1166,6 +1197,7 @@ class ShaderController
             );
           }
         }
+        if (stale()) return;
       }
     }
     _bindAudioChannelListener();
