@@ -1,7 +1,14 @@
+// The WGSL translation is flutter_scene's own build step. It has no public
+// entry point for a bundle compiled somewhere else, so this reaches for the
+// one its own hooks call.
+// ignore_for_file: implementation_imports
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:hooks/hooks.dart';
+import 'package:scene_core/src/gpu/shared/sidecar_hash.dart';
+import 'package:scene_world_3d/src/generated_assets/wgsl_sidecar.dart';
 
 import '../core/shader_types.dart';
 import 'impellerc_runner_io.dart';
@@ -50,9 +57,27 @@ vec2 mainSound( int samp, float time ) {
 
 /// Build hook entry point for `shader_fun` and consumer applications.
 ///
-/// Only pre-compiles `.shaderbundle` assets when building for mobile (`ios` or
-/// `android`), because desktop platforms compile GLSL on demand via `impellerc`
-/// and Web compiles GLSL ES 3.00 in the browser via WebGL2.
+/// Pre-compiles `.shaderbundle` assets when building for mobile (`ios` or
+/// `android`), where `impellerc` cannot run on the device. Desktop platforms
+/// compile GLSL on demand via `impellerc`, and the web compiles GLSL ES 3.00
+/// in the browser via WebGL2, so neither needs anything from the build.
+///
+/// The WebGPU web backend is the other place that cannot compile a shader
+/// when it runs: it takes WGSL, and nothing in the browser turns GLSL into
+/// it. Setting `flutter_scene_webgpu: true` under `hooks: user_defines:` for
+/// the package this hook belongs to makes it translate every shader it finds,
+/// each into a `sf_<hash>.shaderbundle.wgsl.json` in the package's
+/// `flutter_scene_generated/`:
+///
+/// ```yaml
+/// hooks:
+///   user_defines:
+///     my_app:
+///       flutter_scene_webgpu: true
+/// ```
+///
+/// That is flutter_scene's own switch for WGSL, so one line turns it on for
+/// an app that draws with both.
 Future<void> buildShaderFunBundles({
   required BuildInput buildInput,
   required BuildOutputBuilder buildOutput,
@@ -60,8 +85,12 @@ Future<void> buildShaderFunBundles({
   final extensions = buildInput.config.json['extensions'];
   final codeAssets = extensions is Map ? extensions['code_assets'] : null;
   final targetOs = codeAssets is Map ? codeAssets['target_os'] : null;
-  if (targetOs != 'ios' && targetOs != 'android') {
-    // Only pre-compile shader bundles when building for mobile (iOS / Android).
+  final isMobile = targetOs == 'ios' || targetOs == 'android';
+  // A web build names no target, and neither does the data-only pass of a
+  // native build, so the two cannot be told apart: WGSL is asked for by name.
+  final wantsWgsl = targetOs == null && webGpuShadersRequested(buildInput);
+  if (!isMobile && !wantsWgsl) {
+    // Desktop compiles at runtime, and so does the web through WebGL2.
     return;
   }
 
@@ -71,8 +100,15 @@ Future<void> buildShaderFunBundles({
   try {
     await precompilePackageShaders(
       packageRoot: packageRoot,
-      targetOs: targetOs as String,
+      targetOs: isMobile ? targetOs as String : null,
       recordedDependencies: dependencies,
+      writeBundles: isMobile,
+      wgslTranslator: wantsWgsl
+          ? await TintProcessTranslator.resolve(buildInput)
+          : null,
+      bundleCacheDirectory: Directory.fromUri(
+        buildInput.outputDirectoryShared.resolve('shader_fun_bundles/'),
+      ),
     );
   } on FileSystemException catch (e) {
     // If shader_fun itself is hosted in a read-only pub cache, skip writing
@@ -91,15 +127,43 @@ Future<void> buildShaderFunBundles({
   }
 }
 
-/// Discovers and pre-compiles all shaders under [packageRoot] into
-/// `<packageRoot>/flutter_scene_generated/sf_<hash>.shaderbundle`.
+/// Where the translation of a shader to WGSL failed is written, next to
+/// where its sidecar would be, for the app to report in place of a bare
+/// "not found".
+String wgslErrorPathFor(String bundlePath) => '$bundlePath.wgsl.error';
+
+final RegExp _generatedFileName = RegExp(
+  r'^sf_([0-9a-f]{16})\.shaderbundle(\.wgsl\.json|\.wgsl\.error)?$',
+);
+
+/// Discovers all shaders under [packageRoot] and writes what the app loads
+/// in place of compiling them, into `<packageRoot>/flutter_scene_generated/`.
 ///
-/// Returns the number of shader bundles verified or compiled.
+/// With [writeBundles] that is each shader's `sf_<hash>.shaderbundle`, which
+/// a mobile app loads. With a [wgslTranslator] it is each shader's
+/// `sf_<hash>.shaderbundle.wgsl.json`, which the WebGPU web backend loads.
+/// The WGSL comes from the bundle's SPIR-V: a bundle that is not being
+/// written for the app is compiled into [bundleCacheDirectory] and kept
+/// there for the next run, or compiled and dropped when there is none.
+///
+/// A shader that cannot be given its WGSL, because it does not compile or
+/// because the translator cannot take it, does not fail the build: on the web
+/// it is one shader's problem, as it is where shaders compile when the app
+/// runs. The message goes to `sf_<hash>.shaderbundle.wgsl.error`, which the
+/// app reports when the shader is asked for. A shader that does not compile
+/// still fails a build with [writeBundles], which has nothing else to ship.
+///
+/// Files left by shaders that are no longer in the package are deleted.
+///
+/// Returns the number of shaders found.
 Future<int> precompilePackageShaders({
   required Directory packageRoot,
-  required String targetOs,
+  String? targetOs,
   List<Uri>? recordedDependencies,
   String? customImpellercPath,
+  bool writeBundles = true,
+  WgslBatchTranslator? wgslTranslator,
+  Directory? bundleCacheDirectory,
 }) async {
   final generatedDir = Directory('${packageRoot.path}/flutter_scene_generated');
   if (!generatedDir.existsSync()) {
@@ -202,48 +266,125 @@ Future<int> precompilePackageShaders({
     }
   }
 
-  // 4. Compile any missing bundles via impellerc (bounded concurrency)
-  final pendingEntries =
-      <MapEntry<String, ({String vertexGlsl, String fragmentGlsl})>>[];
-  for (final entry in preparedPairs.entries) {
-    final bundleFile = File(
-      '${generatedDir.path}/sf_${entry.key}.shaderbundle',
-    );
-    if (!bundleFile.existsSync() || bundleFile.lengthSync() == 0) {
-      pendingEntries.add(entry);
+  // 4. Drop what shaders that are gone from the package left behind, so the
+  //    app stops shipping it.
+  for (final file in generatedDir.listSync().whereType<File>()) {
+    final hash = _generatedFileName
+        .firstMatch(file.uri.pathSegments.last)
+        ?.group(1);
+    if (hash != null && !preparedPairs.containsKey(hash)) {
+      try {
+        file.deleteSync();
+      } on FileSystemException {
+        // Still listed as an asset, then; the next run tries again.
+      }
     }
   }
 
-  if (pendingEntries.isNotEmpty) {
-    final impellerc = customImpellercPath ?? findImpellercBinary();
+  // 5. Compile and translate whatever is missing (bounded concurrency)
+  final sidecarStamp = wgslTranslator == null
+      ? null
+      : '${wgslTranslator.revision}, $kSpirvPreprocessing';
+  String? impellerc;
+
+  Future<CompileResult> compileBundle(
+    ({String vertexGlsl, String fragmentGlsl}) sources,
+  ) => invokeImpellercProcess(
+    quadVertexShader: sources.vertexGlsl,
+    wrappedFragGlsl: sources.fragmentGlsl,
+    customImpellercPath: impellerc ??=
+        customImpellercPath ?? findImpellercBinary(),
+    targetOsOverride: targetOs,
+  );
+
+  final pending = <Future<void> Function()>[];
+  for (final entry in preparedPairs.entries) {
+    final hash = entry.key;
+    final bundleFile = File('${generatedDir.path}/sf_$hash.shaderbundle');
+    final hasBundle = _isNonEmpty(bundleFile);
+    final needsBundle = writeBundles && !hasBundle;
+    final sidecarFile = File(wgslSidecarPathFor(bundleFile.path));
+    final needsSidecar =
+        wgslTranslator != null &&
+        !_isCurrentSidecar(sidecarFile, sidecarStamp!);
+    if (!needsBundle && !needsSidecar) continue;
+
+    pending.add(() async {
+      Uint8List? bytes;
+      if (needsBundle) {
+        final compiled = await compileBundle(entry.value);
+        bytes = compiled.bundleBytes;
+        if (!compiled.isSuccess || bytes == null) {
+          throw StateError(
+            'shader_fun hook failed to compile shader bundle sf_$hash: '
+            '${compiled.errorMessage}',
+          );
+        }
+        _writeAtomically(bundleFile, bytes);
+      }
+      if (!needsSidecar) return;
+
+      final errorFile = File(wgslErrorPathFor(bundleFile.path));
+      void recordFailure(String message) {
+        // The app can still run this shader on WebGL2, and its other shaders
+        // on WebGPU, so the build goes on.
+        if (sidecarFile.existsSync()) sidecarFile.deleteSync();
+        _writeAtomically(errorFile, utf8.encode(message));
+        stderr.writeln(
+          'shader_fun: shader sf_$hash has no WGSL, so it will not load on '
+          'WebGPU:\n$message',
+        );
+      }
+
+      if (bytes == null && hasBundle) {
+        bytes = bundleFile.readAsBytesSync();
+      }
+      if (bytes == null) {
+        final cached = bundleCacheDirectory == null
+            ? null
+            : File('${bundleCacheDirectory.path}/sf_$hash.shaderbundle');
+        if (cached != null && _isNonEmpty(cached)) {
+          bytes = cached.readAsBytesSync();
+        } else {
+          final compiled = await compileBundle(entry.value);
+          bytes = compiled.bundleBytes;
+          if (!compiled.isSuccess || bytes == null) {
+            recordFailure(
+              compiled.errorMessage ?? 'The shader did not compile.',
+            );
+            return;
+          }
+          if (cached != null) {
+            cached.parent.createSync(recursive: true);
+            _writeAtomically(cached, bytes);
+          }
+        }
+      }
+
+      try {
+        final sidecar = await buildWgslSidecar(
+          bytes,
+          wgslTranslator,
+          shippedBundleHash: sidecarBundleHash(bytes),
+        );
+        _writeAtomically(sidecarFile, utf8.encode(sidecar));
+        if (errorFile.existsSync()) errorFile.deleteSync();
+      } on WgslSidecarException catch (e) {
+        recordFailure(e.message);
+      }
+    });
+  }
+
+  if (pending.isNotEmpty) {
     const maxConcurrency = 6;
-    final workerCount = pendingEntries.length < maxConcurrency
-        ? pendingEntries.length
+    final workerCount = pending.length < maxConcurrency
+        ? pending.length
         : maxConcurrency;
     var nextIndex = 0;
 
     Future<void> runWorker() async {
-      while (nextIndex < pendingEntries.length) {
-        final entry = pendingEntries[nextIndex++];
-        final hash = entry.key;
-        final bundleFile = File('${generatedDir.path}/sf_$hash.shaderbundle');
-
-        final compileResult = await invokeImpellercProcess(
-          quadVertexShader: entry.value.vertexGlsl,
-          wrappedFragGlsl: entry.value.fragmentGlsl,
-          customImpellercPath: impellerc,
-          targetOsOverride: targetOs,
-        );
-        if (!compileResult.isSuccess || compileResult.bundleBytes == null) {
-          throw StateError(
-            'shader_fun hook failed to compile shader bundle sf_$hash: '
-            '${compileResult.errorMessage}',
-          );
-        }
-
-        final tmpFile = File('${bundleFile.path}.$pid.tmp');
-        tmpFile.writeAsBytesSync(compileResult.bundleBytes!);
-        tmpFile.renameSync(bundleFile.path);
+      while (nextIndex < pending.length) {
+        await pending[nextIndex++]();
       }
     }
 
@@ -254,6 +395,46 @@ Future<int> precompilePackageShaders({
   }
 
   return preparedPairs.length;
+}
+
+bool _isNonEmpty(File file) => file.existsSync() && file.lengthSync() > 0;
+
+/// Publishes [bytes] as [file] in one step, so a build that is interrupted,
+/// or a second hook running beside this one, never leaves half a file where
+/// the app would load it.
+void _writeAtomically(File file, List<int> bytes) {
+  final tmpFile = File('${file.path}.$pid.tmp');
+  tmpFile.writeAsBytesSync(bytes);
+  tmpFile.renameSync(file.path);
+}
+
+final RegExp _sidecarFormat = RegExp(r'"format"\s*:\s*(\d+)');
+final RegExp _sidecarTranslator = RegExp(
+  r'"translator"\s*:\s*("(?:[^"\\]|\\.)*")',
+);
+
+/// Whether [sidecar] was written in the format the engine reads now, by the
+/// translator named in [stamp]. Upgrading flutter_scene can change either,
+/// and the sidecar's name, which is the hash of the GLSL, would not show it.
+bool _isCurrentSidecar(File sidecar, String stamp) {
+  if (!_isNonEmpty(sidecar)) return false;
+  try {
+    // Both fields lead the file, ahead of the shaders.
+    final reader = sidecar.openSync();
+    final String head;
+    try {
+      head = utf8.decode(reader.readSync(1024), allowMalformed: true);
+    } finally {
+      reader.closeSync();
+    }
+    final format = _sidecarFormat.firstMatch(head)?.group(1);
+    final translator = _sidecarTranslator.firstMatch(head)?.group(1);
+    return format == '$kWgslSidecarFormat' &&
+        translator != null &&
+        jsonDecode(translator) == stamp;
+  } catch (_) {
+    return false;
+  }
 }
 
 typedef _AddPassCallback = void Function({

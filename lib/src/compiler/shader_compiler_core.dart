@@ -511,6 +511,11 @@ void main() {
   }
 
   /// Computes a deterministic 16-hex-character hash for a prepared (vertex, fragment) GLSL pair.
+  ///
+  /// The build hook computes it on the VM to name a bundle, and the app
+  /// computes it again to find that bundle, on the web as well (the WGSL of a
+  /// shader is looked up by it). So it must come out the same from the VM,
+  /// dart2js and dart2wasm, see [_mul32].
   static String computeBundleHash({
     required String vertexGlsl,
     required String fragmentGlsl,
@@ -522,12 +527,21 @@ void main() {
     int h2 = 0x01000193;
     for (int i = 0; i < combined.length; i++) {
       final c = combined.codeUnitAt(i);
-      h1 ^= c;
-      h1 = (h1 * 0x01000193) & 0xFFFFFFFF;
-      h2 ^= (c ^ (i & 0xFF));
-      h2 = (h2 * 0x811c9dc5) & 0xFFFFFFFF;
+      h1 = _mul32((h1 ^ c) & 0xFFFFFFFF, 0x01000193);
+      h2 = _mul32((h2 ^ c ^ (i & 0xFF)) & 0xFFFFFFFF, 0x811c9dc5);
     }
     return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+  }
+
+  /// The low 32 bits of [a] times [b], both below 2^32.
+  ///
+  /// Multiplied in two halves so that no intermediate value passes 2^53:
+  /// dart2js holds an int in a double, where the plain product of two 32-bit
+  /// values loses its low bits and the hash would differ from the VM's.
+  static int _mul32(int a, int b) {
+    final low = (a & 0xFFFF) * b;
+    final high = (((a >> 16) * b) & 0xFFFF) << 16;
+    return (low + high) & 0xFFFFFFFF;
   }
 
   /// Asset key under `flutter_scene_generated/` for a pre-compiled shader bundle.

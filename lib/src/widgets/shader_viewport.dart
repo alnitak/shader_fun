@@ -32,6 +32,24 @@ class _ShaderViewportState extends State<ShaderViewport>
   final FocusNode _focusNode = FocusNode();
   final Map<WidgetChannel, Set<int>> _activePointers = {};
 
+  /// Whether the GPU can take textures yet. It can from the start, except
+  /// on WebGPU, whose device arrives a moment after the app starts.
+  bool _gpuReady = false;
+
+  /// Holds the widget textures back until the GPU is there: a
+  /// [WidgetTexture] uploads its first capture as soon as it has one, and
+  /// would throw on a backend that has no device yet.
+  void _awaitGpu() {
+    final controller = widget.controller;
+    final renderer = controller.renderer.gpuRenderer;
+    _gpuReady = renderer.isGpuAvailable;
+    if (_gpuReady) return;
+    renderer.ensureInitialized().then((available) {
+      if (!mounted || !available || widget.controller != controller) return;
+      setState(() => _gpuReady = true);
+    });
+  }
+
   List<WidgetChannel> _getActiveWidgetChannels() {
     final channels = <WidgetChannel>{};
     for (final pass in widget.controller.project.passes) {
@@ -56,6 +74,7 @@ class _ShaderViewportState extends State<ShaderViewport>
   @override
   void initState() {
     super.initState();
+    _awaitGpu();
     widget.controller.attachTicker(this);
     widget.controller.renderSingleFrame();
   }
@@ -65,6 +84,7 @@ class _ShaderViewportState extends State<ShaderViewport>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.detachTicker(this);
+      _awaitGpu();
       widget.controller.attachTicker(this);
       widget.controller.renderSingleFrame();
     }
@@ -133,7 +153,9 @@ class _ShaderViewportState extends State<ShaderViewport>
           });
         }
 
-        final widgetChannels = _getActiveWidgetChannels();
+        final widgetChannels = _gpuReady
+            ? _getActiveWidgetChannels()
+            : const <WidgetChannel>[];
 
         return Stack(
           fit: StackFit.expand,

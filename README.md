@@ -102,7 +102,7 @@ At build time for mobile targets, `buildShaderFunBundles` discovers shaders in `
 
 ### Web Setup
 
-`shader_fun` uses **WebAssembly** and WebGL2 on the web. Audio playback and microphone capture require helper scripts in your `web/index.html`.
+`shader_fun` uses **WebAssembly** and WebGL2 on the web (or WebGPU, see below). Audio playback and microphone capture require helper scripts in your `web/index.html`.
 
 In your `web/index.html`, add the following scripts before `flutter_bootstrap.js`:
 
@@ -128,6 +128,31 @@ In your `web/index.html`, add the following scripts before `flutter_bootstrap.js
 > Cross-Origin-Opener-Policy: same-origin
 > Cross-Origin-Embedder-Policy: require-corp
 > ```
+
+#### WebGPU (opt-in)
+
+With flutter_scene 0.25 the web build can draw through **WebGPU** instead of WebGL2:
+
+```sh
+flutter run -d chrome --dart-define=flutter_scene.webgpu=true
+```
+
+WebGPU runs WGSL, and the browser has no GLSL compiler to produce it, so on this backend a shader has to be known when the app is built. The build hook translates every shader it finds (the same ones it pre-compiles for mobile: JSON projects under `shaders/` and `assets/`, the starter passes, and `ShaderPass` sources in `lib/**/*.dart`) once the app's `pubspec.yaml` asks for it:
+
+```yaml
+hooks:
+  user_defines:
+    my_app: # your app's package name
+      flutter_scene_webgpu: true
+```
+
+This needs the `hook/build.dart` and the `flutter_scene_generated/` asset entry of the mobile setup above. Each shader gets a `flutter_scene_generated/sf_<hash>.shaderbundle.wgsl.json`; the first such build downloads flutter_scene's pinned `flutter_scene_tint` translator into `.dart_tool/`.
+
+What follows from that:
+
+- GLSL written or edited while the app runs (a live editor) cannot compile on WebGPU: `compile` reports it as an error. Such apps belong on the WebGL2 build, which stays the default.
+- A shader that the translator cannot take does not fail the build. The reason is reported in place of the image when that shader is loaded.
+- Without the `--dart-define` nothing changes: the app draws through WebGL2 and compiles GLSL in the browser.
 
 ### Microphone Permissions (for Live Audio Inputs)
 

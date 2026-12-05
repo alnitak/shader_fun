@@ -30,7 +30,7 @@ flutter pub get
 
 ## 2. Mobile Setup (iOS & Android Build Hook)
 
-Mobile targets (iOS and Android) cannot invoke Flutter's `impellerc` compiler binary at runtime on-device. Instead, `shader_fun` provides a build hook (`package:shader_fun/build_hooks.dart`) that runs **only on mobile builds (`ios` and `android`)** to pre-compile shaders into `.shaderbundle` assets on your host machine during `flutter build` / `flutter run`. On desktop and web, the hook is a no-op.
+Mobile targets (iOS and Android) cannot invoke Flutter's `impellerc` compiler binary at runtime on-device. Instead, `shader_fun` provides a build hook (`package:shader_fun/build_hooks.dart`) that runs **only on mobile builds (`ios` and `android`)** to pre-compile shaders into `.shaderbundle` assets on your host machine during `flutter build` / `flutter run`. On desktop and web, the hook is a no-op, unless the app opts into WebGPU (section 5), for which it translates the same shaders to WGSL.
 
 1. Add `hooks` to your app's `dev_dependencies` and declare the generated directory under `flutter: assets:` in `pubspec.yaml`:
 
@@ -146,6 +146,23 @@ Add `RECORD_AUDIO` to `android/app/src/main/AndroidManifest.xml` inside `<manife
 | **Linux** | Vulkan | Requires a Vulkan 1.1+ capable GPU driver. |
 | **Windows** | Vulkan | Requires a Vulkan 1.1+ capable GPU driver. |
 | **Web** | WebGL 2.0 | Works in all modern browsers (Chrome, Edge, Firefox, Safari 15+). |
+| **Web (opt-in)** | WebGPU | `--dart-define=flutter_scene.webgpu=true`. Pre-built shaders only, see below. |
+
+### WebGPU on the web
+
+WebGPU runs WGSL and the browser cannot compile GLSL into it, so every shader must be known at build time. Enable the translation for the app's package in `pubspec.yaml`, keeping the `hook/build.dart` and the `flutter_scene_generated/` asset entry of section 2:
+
+```yaml
+hooks:
+  user_defines:
+    my_app: # the app's package name
+      flutter_scene_webgpu: true
+```
+
+Then build or run with `--dart-define=flutter_scene.webgpu=true`. The hook writes one `flutter_scene_generated/sf_<hash>.shaderbundle.wgsl.json` per shader it finds (JSON projects in `shaders/` and `assets/`, starter passes, `ShaderPass` sources in `lib/**/*.dart`).
+
+- Do not use WebGPU for an app that edits GLSL at runtime: `compile` returns an error for a shader that was not in the build. Use the default WebGL2 build.
+- A shader the translator rejects does not fail the build; its error shows when the shader is loaded.
 
 ---
 

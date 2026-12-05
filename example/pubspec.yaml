@@ -24,6 +24,15 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   hooks: ^2.0.0
 
+# Has the build translate the example's shaders to WGSL, which is what the
+# WebGPU web backend runs:
+#   flutter run -d chrome --dart-define=flutter_scene.webgpu=true
+# Without the dart-define the web build draws through WebGL2 as before.
+hooks:
+  user_defines:
+    example:
+      flutter_scene_webgpu: true
+
 flutter:
   uses-material-design: true
   assets:

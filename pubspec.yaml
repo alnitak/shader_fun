@@ -46,6 +46,10 @@ dependencies:
   # through. Same release as flutter_scene.
   scene_core: #^0.25.0
     path: ../flutter_scene/packages/scene_core
+  # The engine's shader build, for the step that translates a shader bundle to
+  # the WGSL the WebGPU backend runs. Only the build hook uses it.
+  scene_world_3d: #^0.25.0
+    path: ../flutter_scene/packages/scene_world_3d
   vector_math: ^2.4.4
   web: ^1.1.0
 

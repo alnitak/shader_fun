@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 
 // ignore: implementation_imports
 import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as sbg;
@@ -598,7 +599,90 @@ void _throwIfPipelineFailed(gpu.RenderPipeline pipeline) {
   }
 }
 
+/// What the build hook recorded when it failed to translate the shader of
+/// [assetKey] to WGSL, or null when it recorded nothing.
+Future<String?> _loadWgslTranslationError(String assetKey) async {
+  for (final key in [assetKey, 'packages/shader_fun/$assetKey']) {
+    try {
+      final message = await rootBundle.loadString(
+        '$key.wgsl.error',
+        cache: false,
+      );
+      if (message.trim().isNotEmpty) return message.trim();
+    } catch (_) {
+      // No failure was recorded under this key.
+    }
+  }
+  return null;
+}
+
+/// Finds the WGSL the build generated for a shader, which is the only form
+/// the WebGPU backend runs: there is no GLSL compiler in the browser to turn
+/// to. The shader is identified by the hash of its prepared sources, the same
+/// one the build hook names its bundles by.
+Future<CompileResult> _loadWebGpuShader({
+  required String vertexGlsl,
+  required String fragmentGlsl,
+}) async {
+  final hash = ImpellerCompiler.computeBundleHash(
+    vertexGlsl: vertexGlsl,
+    fragmentGlsl: fragmentGlsl,
+  );
+  final assetKey = ImpellerCompiler.bundleAssetKeyForHash(hash);
+  try {
+    gpu.ensureGpuHostInstalled();
+    await gpu.initializeGpuBackend();
+  } catch (e) {
+    return CompileResult.error('WebGPU is not available: $e');
+  }
+
+  final gpu.ShaderLibrary? library;
+  try {
+    library = await gpu.loadPrebuiltShaderLibrary(assetKey);
+  } catch (e) {
+    return CompileResult.error(
+      'Could not load the WebGPU build of this shader ($assetKey): $e',
+    );
+  }
+  if (library == null) {
+    final translationError = await _loadWgslTranslationError(assetKey);
+    if (translationError != null) {
+      return CompileResult.error(
+        'The build could not translate this shader to WGSL for WebGPU '
+        '($assetKey):\n$translationError',
+      );
+    }
+    return CompileResult.error(
+      'No WebGPU build of this shader was found ($assetKey).\n'
+      'The WebGPU backend runs shaders translated to WGSL when the app is '
+      'built; it cannot compile GLSL in the browser. Shaders the build hook '
+      'can see (shader JSON files and ShaderPass sources) are translated '
+      'when `flutter_scene_webgpu: true` is set under `hooks: user_defines:` '
+      'for the packages that build them. Code written or edited at runtime '
+      'needs the WebGL2 build: drop '
+      '--dart-define=flutter_scene.webgpu=true.',
+    );
+  }
+  try {
+    // Looking the shaders up is what compiles their WGSL.
+    if (library['QuadVertex'] == null || library['ShaderFragment'] == null) {
+      return CompileResult.error(
+        'The WebGPU build of this shader ($assetKey) is missing QuadVertex '
+        'or ShaderFragment.',
+      );
+    }
+  } catch (e) {
+    return CompileResult.error(
+      'The WebGPU build of this shader ($assetKey) failed to compile: $e',
+    );
+  }
+  return CompileResult.prebuilt(assetKey, shaderLibrary: library);
+}
+
 /// Web-compatible runtime shader compilation using browser WebGL2 engine.
+///
+/// On the WebGPU backend nothing is compiled here: the shader's pre-built
+/// WGSL is looked up instead, see [_loadWebGpuShader].
 Future<CompileResult> runImpellerCompile({
   required String quadVertexShader,
   required String wrappedFragGlsl,
@@ -609,6 +693,12 @@ Future<CompileResult> runImpellerCompile({
   PassType passType = PassType.image,
   ShaderPassMode mode = ShaderPassMode.shaderToy,
 }) async {
+  if (kIsWeb && gpu.useWebGpuBackend) {
+    return _loadWebGpuShader(
+      vertexGlsl: quadVertexShader,
+      fragmentGlsl: wrappedFragGlsl,
+    );
+  }
   try {
     final userCode = rawUserGlsl ?? wrappedFragGlsl;
     final codeForChannels =
