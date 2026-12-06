@@ -31,8 +31,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_recorder: ^2.0.8
-    # path: ../flutter_recorder
+  flutter_recorder: #^2.1.0
+    path: ../flutter_recorder
   flutter_scene: #^0.24.5
     path: ../flutter_scene/packages/flutter_scene
   flutter_soloud: ^5.5.1

@@ -156,7 +156,7 @@ What follows from that:
 
 ### Microphone Permissions (for Live Audio Inputs)
 
-If you use microphone channels (`MicChannel`) to drive audio-reactive visualizers, configure platform permissions:
+If you use microphone channels (`MicAudioChannel`) to drive audio-reactive visualizers, configure platform permissions:
 
 - **macOS**:
   - Add `NSMicrophoneUsageDescription` to `macos/Runner/Info.plist`.
@@ -279,28 +279,28 @@ Each pass supports up to 4 input channels:
 final pass = project.imagePass!;
 
 // 1. Static 2D Texture Image
-pass.channels[0] = TextureChannel(
-  source: 'assets/textures/wood.png',
+pass.setChannel(0, TextureChannel(
+  src: 'assets/textures/wood.png',
   vflip: true, // Flips vertically to match texture coordinate conventions
-  filter: TextureFilter.linear,
-  wrap: TextureWrap.repeat,
-);
+  filter: ChannelFilter.linear,
+  wrap: ChannelWrap.repeat,
+));
 
 // 2. Audio File (Frequency & Waveform Spectrum)
-pass.channels[1] = AudioChannel(
-  source: 'assets/audio/synth.mp3',
-);
+pass.setChannel(1, SoLoudAudioChannel(
+  src: 'assets/audio/synth.mp3',
+));
 
 // 3. Live Microphone Input
-pass.channels[2] = MicChannel();
+pass.setChannel(2, MicAudioChannel());
 
 // 4. Ping-Pong Buffer Loop (reads previous frame of Buffer A)
-pass.channels[3] = BufferChannel(
-  bufferType: PassType.bufferA,
-);
+pass.setChannel(3, BufferChannel(
+  bufferIndex: 0, // 0 = Buffer A, 1 = Buffer B, ...
+));
 
 // 5. Live Interactive Flutter Widget
-pass.channels[0] = WidgetChannel(
+pass.setChannel(0, WidgetChannel(
   width: 500,
   height: 380,
   pixelRatio: 2.0,
@@ -309,7 +309,7 @@ pass.channels[0] = WidgetChannel(
   verticalPercentile: (0.05, 0.95),
   interactive: true, // Forwards taps, drags, mouse wheel, and keyboard
   child: MyInteractiveWidget(),
-);
+));
 
 await controller.loadProject(project);
 ```

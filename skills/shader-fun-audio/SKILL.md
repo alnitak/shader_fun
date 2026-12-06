@@ -111,6 +111,10 @@ await controller.loadProject(project);
 controller.play();
 ```
 
+Optional parameters, as for `SoLoudAudioChannel`:
+- `fftSmoothing` (default `0.4`): how slowly a falling FFT bin sinks, 0.0 to 1.0.
+- `fftAttack`: how slowly a rising bin climbs. Left out it equals `fftSmoothing`; `0.0` makes a sound show the moment it is captured. The smoothing is a global setting of the recorder.
+
 > [!IMPORTANT]
 > Ensure platform microphone permissions are configured in `Info.plist` (macOS/iOS) or `AndroidManifest.xml` (Android). Refer to the `shader-fun-setup` skill for setup instructions.
 

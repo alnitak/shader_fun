@@ -138,6 +138,19 @@ vec4 c = texture(iChannel0, uv) * iChannelResolution[3].x;
       expect(keyboard.revision, held);
     });
 
+    test('the mic channel smooths a rise as a fall unless given an attack', () {
+      final channel = MicAudioChannel();
+      addTearDown(channel.dispose);
+      expect(channel.fftSmoothing, 0.4);
+      // Null: the recorder is asked for the same factor in both directions.
+      expect(channel.fftAttack, isNull);
+
+      final sharp = MicAudioChannel(fftSmoothing: 0.8, fftAttack: 0);
+      addTearDown(sharp.dispose);
+      expect(sharp.fftSmoothing, 0.8);
+      expect(sharp.fftAttack, 0);
+    });
+
     test('the audio data version moves with each update', () {
       final channel = MicAudioChannel();
       addTearDown(channel.dispose);

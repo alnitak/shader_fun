@@ -452,6 +452,8 @@ class MicAudioChannel extends AudioChannel {
   MicAudioChannel({
     this.name = 'Microphone',
     this.micGain = 2.5,
+    this.fftSmoothing = 0.4,
+    this.fftAttack,
     super.filter = ChannelFilter.linear,
     super.wrap = ChannelWrap.clamp,
     super.vflip = false,
@@ -460,6 +462,19 @@ class MicAudioChannel extends AudioChannel {
   @override
   final String name;
   final double micGain;
+
+  /// How much a falling FFT bin is smoothed over time: 0.0 follows the audio
+  /// at once, 1.0 never moves.
+  final double fftSmoothing;
+
+  /// How much a rising FFT bin is smoothed. Left null it equals
+  /// [fftSmoothing], the symmetric smoothing of the Web Audio `AnalyserNode`
+  /// that ShaderToy shaders are written against. `0.0` makes a sound show
+  /// the moment it is captured and sink back at [fftSmoothing].
+  ///
+  /// The smoothing is a setting of the recorder, shared by everything that
+  /// visualizes through it.
+  final double? fftAttack;
   StreamSubscription<rec.AudioVisualizationData>? _vizSubscription;
   bool _isRecording = false;
 
@@ -498,7 +513,7 @@ class MicAudioChannel extends AudioChannel {
         kind: rec.VisualizationKind.waveAndFft,
         channel: rec.VisualizationChannel.merged,
       );
-      recorder.setFftSmoothing(0.4);
+      recorder.setFftSmoothing(fftSmoothing, attack: fftAttack ?? fftSmoothing);
 
       _vizSubscription?.cancel();
       _vizSubscription = recorder.audioVisualizationEvents.listen(
