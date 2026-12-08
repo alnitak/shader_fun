@@ -61,6 +61,8 @@ layout(std140) uniform FrameInfo {
     vec4 iMouse;
     vec4 iDate;
     float iSampleRate;
+    float iBlockSampleLo;
+    float iBlockSampleHi;
     vec3 iChannelResolution[4];
     // ${CommonUniforms.maxCustomUniformSlots} vec4 registers = ${CommonUniforms.customUniformsSizeBytes} bytes reserved for custom uniforms.
     // Total FrameInfo buffer size: ${CommonUniforms.totalUniformBufferSize} bytes.
@@ -187,7 +189,7 @@ $sanitizedUserGlsl
     sb.writeln('''
 void main() {
     float pixelIndex = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * float($soundTextureWidth);
-    int samp = int(pixelIndex + round(iBlockOffset * iSampleRate));
+    int samp = int(pixelIndex) + int(iBlockSampleHi) * 65536 + int(iBlockSampleLo);
     float time = float(samp) / iSampleRate;
 
     vec2 sound = $callMainSound;
@@ -440,6 +442,20 @@ Uint8List _buildWebShaderBundle({
       b,
       name: 'iSampleRate',
       offsetInBytes: 64,
+      vecSize: 1,
+      totalSizeInBytes: 4,
+    ),
+    _buildField(
+      b,
+      name: 'iBlockSampleLo',
+      offsetInBytes: 68,
+      vecSize: 1,
+      totalSizeInBytes: 4,
+    ),
+    _buildField(
+      b,
+      name: 'iBlockSampleHi',
+      offsetInBytes: 72,
       vecSize: 1,
       totalSizeInBytes: 4,
     ),

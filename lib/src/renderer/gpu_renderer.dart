@@ -1227,10 +1227,15 @@ class FlutterGpuRenderer {
   /// Renders a single sound chunk for [PassType.sound] at [blockOffset] (in seconds).
   /// Returns raw stereo 32-bit float PCM bytes suitable for SoLoud.addAudioDataStream,
   /// or null if rendering or readback is unavailable.
+  ///
+  /// [blockSample] is the index of the chunk's first sample. Pass it when the
+  /// caller counts samples: [blockOffset] times [sampleRate], rounded, is used
+  /// otherwise.
   Future<Uint8List?> renderSoundPass({
     required ShaderPass soundPass,
     required double blockOffset,
     required double sampleRate,
+    int? blockSample,
     int width = 256,
     int height = 256,
     CommonUniforms? uniforms,
@@ -1283,6 +1288,7 @@ class FlutterGpuRenderer {
         mouse: uniforms?.mouse ?? const Offset4(0, 0, 0, 0),
         date: uniforms?.date ?? DateTime.now(),
         sampleRate: sampleRate,
+        blockSample: blockSample ?? (blockOffset * sampleRate).round(),
         customData: uniforms?.customData,
       );
       _soundViewport
@@ -1373,6 +1379,8 @@ class FlutterGpuRenderer {
 /// | 32 | `vec4 iMouse` |
 /// | 48 | `vec4 iDate` |
 /// | 64 | `float iSampleRate` |
+/// | 68 | `float iBlockSampleLo`, sound passes only |
+/// | 72 | `float iBlockSampleHi`, sound passes only |
 /// | 80 | `vec3 iChannelResolution[4]`, 16 bytes apart |
 /// | 144 | `vec4 iCustom[]` |
 class _UniformScratch {
@@ -1398,6 +1406,7 @@ class _UniformScratch {
     required DateTime date,
     required double sampleRate,
     required Float32List? customData,
+    int blockSample = 0,
   }) {
     final f = floats;
     f[0] = width;
@@ -1421,6 +1430,11 @@ class _UniformScratch {
         date.second.toDouble() +
         date.millisecond / 1000.0;
     f[16] = sampleRate;
+    // First sample of a sound chunk, as two 16-bit halves: each is exact in a
+    // float, where the whole index is not beyond 2^24.
+    final (lo, hi) = ImpellerCompiler.blockSampleHalves(blockSample);
+    f[17] = lo;
+    f[18] = hi;
 
     // vec4 iCustom[...], sized by [CommonUniforms.maxCustomUniformSlots].
     final capacity = f.length - customIndex;

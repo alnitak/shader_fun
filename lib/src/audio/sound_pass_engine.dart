@@ -290,6 +290,7 @@ class SoundPassEngine {
       final pcmBytes = await _renderer.renderSoundPass(
         soundPass: _activeSoundPass!,
         blockOffset: _currentBlockOffset,
+        blockSample: _currentSampleOffset,
         sampleRate: _sampleRate,
         width: kSoundTextureWidth,
         height: _activeTextureHeight,

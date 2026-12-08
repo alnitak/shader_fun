@@ -51,7 +51,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       final frameInfo = frag.openglEs!.uniformStructs!.first;
       expect(frameInfo.name, 'FrameInfo');
       expect(frameInfo.sizeInBytes, CommonUniforms.totalUniformBufferSize);
-      expect(frameInfo.fields?.length, 10);
+      expect(frameInfo.fields?.length, 12);
+      // The halves of a sound block's first sample fill the std140 padding
+      // between iSampleRate (64) and iChannelResolution (80).
+      final byName = {for (final f in frameInfo.fields!) f.name: f};
+      expect(byName['iBlockSampleLo']?.offsetInBytes, 68);
+      expect(byName['iBlockSampleHi']?.offsetInBytes, 72);
+      expect(byName['iChannelResolution']?.offsetInBytes, 80);
 
       // Channel textures
       expect(frag.openglEs!.uniformTextures?.length, 1);
@@ -91,5 +97,20 @@ vec2 mainSound(int samp, float time) {
     expect(src.contains('#define iBlockOffset iTime'), isTrue);
     expect(src.contains('mainSound(samp, time)'), isTrue);
     expect(src.contains('mainImage'), isFalse);
+    // The sample index is counted in integers, from the two halves of the
+    // block's first sample: one float loses single samples after 2^24.
+    expect(
+      src.contains(
+        'int samp = int(pixelIndex) + int(iBlockSampleHi) * 65536 + int(iBlockSampleLo);',
+      ),
+      isTrue,
+    );
+    expect(src.contains('iBlockOffset * iSampleRate'), isFalse);
+    expect(
+      RegExp(
+        r'float iSampleRate;\s+float iBlockSampleLo;\s+float iBlockSampleHi;\s+vec3 iChannelResolution\[4\];',
+      ).hasMatch(src),
+      isTrue,
+    );
   });
 }

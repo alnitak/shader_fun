@@ -361,11 +361,27 @@ void main() {
     return sb.toString();
   }
 
+  /// The first sample of a sound block as the `(iBlockSampleLo,
+  /// iBlockSampleHi)` pair the sound wrappers read: `hi * 65536 + lo ==
+  /// sample`, with `lo` in `0 .. 65535`. Both halves are exact in a 32-bit
+  /// float, for negative samples too.
+  static (double lo, double hi) blockSampleHalves(int sample) {
+    final hi = (sample / 65536).floor();
+    return ((sample - hi * 65536).toDouble(), hi.toDouble());
+  }
+
   /// Wraps user sound shader GLSL with Vulkan GLSL 4.60 headers, uniform buffers,
   /// optional samplers, macros, and standard main() entry point for PassType.sound.
   /// Generates sample coordinates:
-  /// samp = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * 256.0 + iBlockOffset * iSampleRate
+  /// samp = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * 256.0 + the block's first sample
   /// time = float(samp) / iSampleRate
+  ///
+  /// The block's first sample is read from `iBlockSampleLo` and
+  /// `iBlockSampleHi`, its low and high 16 bits, which sit in the std140
+  /// padding after `iSampleRate`. Each half is exact in a float, so `samp`
+  /// stays exact up to 2^31 samples (13 hours at 44.1 kHz). One float,
+  /// `iBlockOffset * iSampleRate`, stops telling neighbouring samples apart
+  /// after 2^24 of them, about six minutes.
   static String wrapSoundShaderGlsl(
     String userGlsl, {
     String? commonGlsl,
@@ -384,6 +400,8 @@ layout(std140, set = 0, binding = 0) uniform FrameInfo {
     vec4 iMouse;
     vec4 iDate;
     float iSampleRate;
+    float iBlockSampleLo;
+    float iBlockSampleHi;
     vec3 iChannelResolution[4];
     vec4 iCustom[$kMaxCustomUniformSlots];
 };
@@ -439,7 +457,7 @@ $sanitizedUserGlsl
     sb.writeln('''
 void main() {
     float pixelIndex = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * float($textureWidth);
-    int samp = int(pixelIndex + round(iBlockOffset * iSampleRate));
+    int samp = int(pixelIndex) + int(iBlockSampleHi) * 65536 + int(iBlockSampleLo);
     float time = float(samp) / iSampleRate;
 
     vec2 sound = $callMainSound;

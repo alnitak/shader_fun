@@ -16,8 +16,10 @@ In a Sound pass, the shader entrypoint is `mainSound`:
 
 ```glsl
 vec2 mainSound( int samp, float time ) {
-    // samp: integer sample index (0, 1, 2, ...)
-    // time: playback time in seconds (samp / iSampleRate)
+    // samp: integer sample index (0, 1, 2, ...), exact for 13 hours at 44.1 kHz
+    // time: playback time in seconds (samp / iSampleRate), a 32-bit float:
+    //       it can no longer tell neighbouring samples apart after about six
+    //       minutes, so derive phases and noise of long sounds from samp
     // returns: vec2(left_channel, right_channel) in [-1.0 .. 1.0]
 
     // 440 Hz Sine wave (A4 note) with exponential decay every second:

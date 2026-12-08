@@ -9,6 +9,7 @@
 - fix: a `compileAllPasses` call made while another is running takes over from it, and the controller's own first compile no longer runs beside one the app asks for right after constructing it
 - perf: the passes of a project compile side by side; a frame binds from cached slots with no per-frame scan of the shader source and far fewer allocations; audio and keyboard textures are uploaded only when they change; on the web a frame's image is taken synchronously, as on native
 - build hook: files left by shaders that are gone from the package are deleted from `flutter_scene_generated/`
+- fix: `samp` in a sound shader stays exact for 13 hours of playback at 44.1 kHz (12 hours at 48 kHz). It used to lose precision after six minutes, which turned noise dull and gritty. `time` is still a 32-bit float: compute long-running phases and noise from `samp`
 
 ## 1.0.3 (24 Nov 2026)
 - Feed reactive sound passes through a flutter_soloud realtime stream
