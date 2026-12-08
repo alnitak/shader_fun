@@ -1031,20 +1031,71 @@ class FlutterGpuRenderer {
   /// 3. Executes the presentation pass (Image) to the display surface.
   /// 4. Swaps ping-pong buffers for the next frame.
   ///
-  /// The whole frame is recorded into one command buffer and is finished when
-  /// this returns: the future completes without waiting on the GPU.
+  /// The whole frame is recorded into one command buffer, and the future
+  /// completes once the GPU has executed it.
+  ///
+  /// Waiting paces the caller to what the GPU can do. A caller that asked for
+  /// a frame on every display refresh without waiting would queue frames
+  /// faster than an expensive shader renders them, and everything submitted
+  /// later, such as a sound chunk, would wait behind that queue: the audio
+  /// buffer runs dry and the sound drops out. A backend that does not report
+  /// completion within [_kFrameCompletionTimeout] is not waited on again.
   Future<ui.Image?> renderFrame({
     required CommonUniforms uniforms,
     required List<ShaderPass> passes,
     ShaderPass? activePass,
     AudioChannel? activeAudioChannel,
   }) async {
-    return _renderFrame(
+    _frameCompletion = null;
+    final image = _renderFrame(
       uniforms: uniforms,
       passes: passes,
       activePass: activePass,
       activeAudioChannel: activeAudioChannel,
     );
+    final completion = _frameCompletion;
+    _frameCompletion = null;
+    if (completion != null && !_frameCompletionUnreliable) {
+      final reported = await completion;
+      if (!reported) _frameCompletionUnreliable = true;
+    }
+    return image;
+  }
+
+  /// Longest wait for the GPU to report a frame done.
+  static const Duration _kFrameCompletionTimeout = Duration(milliseconds: 500);
+
+  /// Completes when the GPU has executed the frame [_renderFrame] just
+  /// submitted: true when the backend reported it, false on timeout.
+  Future<bool>? _frameCompletion;
+
+  /// Set once a frame was not reported done in time: from then on frames are
+  /// not waited on, so a backend without completion reports never makes every
+  /// frame wait out the timeout.
+  bool _frameCompletionUnreliable = false;
+
+  /// Submits [commands] and sets [_frameCompletion] to its completion.
+  void _submitFrame(gpu.CommandBuffer commands) {
+    if (_frameCompletionUnreliable) {
+      commands.submit();
+      return;
+    }
+    final completer = Completer<bool>();
+    Timer? giveUp;
+    commands.submit(
+      completionCallback: (_) {
+        giveUp?.cancel();
+        if (!completer.isCompleted) completer.complete(true);
+      },
+    );
+    if (!completer.isCompleted) {
+      // Real time, whatever clock the calling zone keeps (a widget test's fake
+      // clock would otherwise never fire it).
+      giveUp = Zone.root.createTimer(_kFrameCompletionTimeout, () {
+        if (!completer.isCompleted) completer.complete(false);
+      });
+    }
+    _frameCompletion = completer.future;
   }
 
   ui.Image? _renderFrame({
@@ -1188,7 +1239,7 @@ class FlutterGpuRenderer {
       // 5. Publish the frame and submit its command buffer. The surface
       // wants `present` before `submit`.
       presentationFrame.present(frameCommands);
-      frameCommands.submit();
+      _submitFrame(frameCommands);
       commandBuffer = null;
 
       // 6. Swap ping-pong buffers for executed buffer passes

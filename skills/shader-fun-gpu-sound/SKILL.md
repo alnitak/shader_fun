@@ -45,10 +45,11 @@ vec2 mainSound( int samp, float time ) {
 2. **Reactive Mode (low-latency frame-synced chunks)**:
    - Enabled automatically whenever the `Sound` pass configures any channel (`iChannel0..3`), references `iChannel0..3` in GLSL (`Common` + `Sound`), or uses custom uniforms.
    - Renders `256 x 8` offscreen chunks ($2,048$ stereo samples $\approx 46.4$ ms at 44.1 kHz, 16 KB per chunk).
-   - Triggered immediately after visual buffer/image rendering via `_soundPassEngine.onFrameRendered()`.
+   - Triggered immediately after visual buffer/image rendering via `_soundPassEngine.onFrameRendered()`, and before a frame only when the buffer is about to run dry.
+   - A frame waits until the GPU has executed it, so an expensive `Image` pass slows the frame rate instead of queueing frames ahead of the sound chunks. The buffer normally holds about two chunks (~93 ms); while frames are slow it grows to outlast them (up to about 320 ms), and the visuals run that much ahead of what is heard.
    - In reactive mode, `ShaderController` aligns visual `iTime` with `engine.currentBlockOffset` so event timestamps (`iTime`) written by `Buffer A..D` stay synchronized with the next `mainSound(samp, time)` audio block.
 3. **SoLoud Streaming**:
-   - Extracted 32-bit float stereo PCM chunks are pushed to `flutter_soloud` (`SoLoud.instance.setBufferStream` with `BufferingType.released`).
+   - Extracted 32-bit float stereo PCM chunks are pushed to `flutter_soloud`: static chunks to `SoLoud.instance.setBufferStream` (`BufferingType.released`), reactive chunks to a ring of eight chunks made with `SoLoud.instance.setRealtimeStream`.
 
 ---
 

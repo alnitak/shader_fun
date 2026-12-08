@@ -9,6 +9,7 @@
 - fix: a `compileAllPasses` call made while another is running takes over from it, and the controller's own first compile no longer runs beside one the app asks for right after constructing it
 - perf: the passes of a project compile side by side; a frame binds from cached slots with no per-frame scan of the shader source and far fewer allocations; audio and keyboard textures are uploaded only when they change; on the web a frame's image is taken synchronously, as on native
 - build hook: files left by shaders that are gone from the package are deleted from `flutter_scene_generated/`
+- fix: a sound pass that reacts to uniforms or channels no longer drops out when the picture is expensive to draw (a flash of lightning in a large window, for example). Frames now wait for the GPU instead of queueing up ahead of the sound, and the sound is buffered further ahead while frames are slow
 - fix: `samp` in a sound shader stays exact for 13 hours of playback at 44.1 kHz (12 hours at 48 kHz). It used to lose precision after six minutes, which turned noise dull and gritty. `time` is still a 32-bit float: compute long-running phases and noise from `samp`
 - example: *GPU Sound 3: Rain* is rebuilt on published measurements. Rain on ten surfaces with drips and passing showers, wind with gusts, trees, howls and whistles, thunder with close cracks, cloud flashes and the return strokes of real lightning
 

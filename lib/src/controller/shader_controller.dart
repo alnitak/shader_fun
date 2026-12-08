@@ -1134,14 +1134,21 @@ class ShaderController
     if (_isRenderingFrame) return;
     _isRenderingFrame = true;
     try {
-      await renderSingleFrame();
-      if (_isDisposed || !isPlaying) return;
-      _uniforms.frame++;
-      if (_project.hasSoundPass &&
+      bool soundStreaming() =>
+          _project.hasSoundPass &&
           _project.soundPass!.enabled &&
           _soundPassEngine != null &&
-          _soundPassEngine!.isStreaming) {
-        await _soundPassEngine!.onFrameRendered();
+          _soundPassEngine!.isStreaming;
+      // The sound first: a slow frame should start with a full buffer.
+      if (soundStreaming()) await _soundPassEngine!.beforeFrameRendered();
+      if (_isDisposed || !isPlaying) return;
+      final frameClock = Stopwatch()..start();
+      await renderSingleFrame();
+      frameClock.stop();
+      if (_isDisposed || !isPlaying) return;
+      _uniforms.frame++;
+      if (soundStreaming()) {
+        await _soundPassEngine!.onFrameRendered(frameTime: frameClock.elapsed);
       }
     } finally {
       _isRenderingFrame = false;

@@ -68,8 +68,15 @@ class SoundPassEngine {
   /// Frames pushed to [_realtimeStream] since it was created or rewound.
   int _realtimeFramesPushed = 0;
 
-  /// Ring capacity of the reactive stream: four reactive chunks.
-  static const int _kRealtimeBufferFrames = kReactiveSoundChunkSamples * 4;
+  /// Ring capacity of the reactive stream: eight reactive chunks (about
+  /// 370 ms at 44.1 kHz), room for the lead [_checkAndFillBuffer] keeps
+  /// when visual frames are slow.
+  static const int _kRealtimeBufferFrames = kReactiveSoundChunkSamples * 8;
+
+  /// Recent cost of a visual frame, in seconds: the longest one, fading by
+  /// [_kFrameCostFade] per frame.
+  double _frameCost = 0.0;
+  static const double _kFrameCostFade = 0.99;
   Timer? _timer;
 
   bool _isStreaming = false;
@@ -230,10 +237,27 @@ class SoundPassEngine {
   }
 
   /// Triggers a buffer check right after a visual frame updates buffer passes.
-  Future<void> onFrameRendered() => _checkAndFillBuffer();
+  ///
+  /// [frameTime], how long the frame took to render, sets how far ahead the
+  /// reactive stream is kept: the sound is only refilled between frames, so
+  /// it must outlast the slowest of them.
+  Future<void> onFrameRendered({Duration? frameTime}) {
+    if (frameTime != null) {
+      final cost = frameTime.inMicroseconds / 1e6;
+      _frameCost = cost > _frameCost * _kFrameCostFade
+          ? cost
+          : _frameCost * _kFrameCostFade;
+    }
+    return _checkAndFillBuffer();
+  }
+
+  /// Refills the buffer before a visual frame is rendered, but only when it
+  /// is about to run dry. Otherwise the chunk waits for the frame, whose
+  /// buffer passes may hold events the sound reads.
+  Future<void> beforeFrameRendered() => _checkAndFillBuffer(urgentOnly: true);
 
   /// Checks buffer capacity and schedules the next chunk(s) if buffer is running low.
-  Future<void> _checkAndFillBuffer() async {
+  Future<void> _checkAndFillBuffer({bool urgentOnly = false}) async {
     if (!_isStreaming || _isPaused || _isRenderingChunk) return;
     final source = _audioSource;
     if (source == null) return;
@@ -248,18 +272,35 @@ class SoundPassEngine {
       final realtime = _realtimeStream;
       final targetBufferBytes = _activeChunkSizeBytes * 2;
       // Keep one engine mix quantum plus a chunk queued, and at least two
-      // chunks: below one quantum the ring runs dry on every mix.
+      // chunks: below one quantum the ring runs dry on every mix. Slow visual
+      // frames need more: chunks are rendered between frames, so the buffer
+      // has to last one and a half of the slowest recent frame plus a chunk.
+      // The visuals run this far ahead of what is heard, so the lead grows
+      // only while frames are slow.
       final quantumTarget =
           (realtime?.engineQuantumFrames ?? 0) + _activeChunkSamples;
-      final targetBufferFrames = quantumTarget > _activeChunkSamples * 2
-          ? quantumTarget
-          : _activeChunkSamples * 2;
+      final frameTarget =
+          (_frameCost * 1.5 * _sampleRate).ceil() + _activeChunkSamples;
+      var targetBufferFrames = _activeChunkSamples * 2;
+      if (quantumTarget > targetBufferFrames) {
+        targetBufferFrames = quantumTarget;
+      }
+      if (frameTarget > targetBufferFrames) targetBufferFrames = frameTarget;
+      final maxTarget = _kRealtimeBufferFrames - _activeChunkSamples;
+      if (targetBufferFrames > maxTarget) targetBufferFrames = maxTarget;
+      // Urgent: less than one engine mix quantum plus half a chunk is left,
+      // below the level the buffer drops to between steady frames.
+      if (urgentOnly) {
+        if (realtime == null) return;
+        targetBufferFrames =
+            realtime.engineQuantumFrames + _activeChunkSamples ~/ 2;
+      }
       bool needsChunk() => realtime != null
           ? realtime.availableToRead < targetBufferFrames &&
                 realtime.availableToWrite >= _activeChunkSamples
           : soloud.getBufferSize(source) < targetBufferBytes;
 
-      final maxChunksPerCheck = _isReactive ? 3 : 1;
+      final maxChunksPerCheck = _isReactive ? 6 : 1;
       int chunksPushed = 0;
       while (_isStreaming &&
           !_isPaused &&
