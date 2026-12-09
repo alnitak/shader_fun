@@ -10,6 +10,7 @@
             "type": "dart",
             "flutterMode": "debug",
             "cwd": "example",
+            "args": ["--dart-define=flutter_scene.webgpu=true"],
             "program": "lib/studio_example/main.dart"
         },
         {
