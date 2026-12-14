@@ -3,6 +3,7 @@
 - feat(web): opt-in WebGPU backend (`--dart-define=flutter_scene.webgpu=true`). The build hook translates the app's shaders to WGSL when `flutter_scene_webgpu: true` is set under `hooks: user_defines:`; GLSL edited at runtime still needs WebGL2
 - feat: `SoLoudAudioChannel` plays and visualizes through a SoLoud mixing bus of its own, so the audio texture shows its track alone and loading a track no longer stops the app's other sounds or resets its global filters. New `loadMode`, `fftSmoothing` and `fftAttack` options (flutter_soloud 5.5.1)
 - feat: `MicAudioChannel` has the `fftSmoothing` and `fftAttack` options of `SoLoudAudioChannel`. Its default look is unchanged
+- feat: `ShaderController.setImagePassEnabled` turns a shader's picture off, so only its sound plays and frames cost almost no GPU time
 - fix(web): a GLSL error is reported by `compile` / `compileAllPasses` again. WebGL2 compiles and links in the background since flutter_scene 0.24.5, and the error only reached the console at the first draw
 - fix(web): the hash that names a pre-built shader came out different under dart2js than in the build hook
 - fix: `iDate` stood still while playing; `iChannelResolution[n].z` is 1.0 as on ShaderToy; two passes with a texture in the same channel slot no longer share one; GPU textures and buffers are released when replaced

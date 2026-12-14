@@ -102,7 +102,9 @@ class ShaderRenderer {
       return gpuImage;
     }
 
-    // 2. Fallback to Canvas Compositor ONLY when Flutter GPU is completely unsupported
+    // 2. Fallback to Canvas Compositor ONLY when Flutter GPU is completely unsupported.
+    // It draws only a picture, so an Image pass that is turned off draws nothing.
+    if (passes.any((p) => p.type == PassType.image && !p.enabled)) return null;
     return _compositorRenderer.renderFrame(
       uniforms: uniforms,
       passes: passes,

@@ -136,6 +136,9 @@ class ShaderController
   String? get activePassCode => activePass?.code;
   String? get imagePassCode => _project.imagePass?.code;
 
+  /// Whether the Image pass draws the picture. See [setImagePassEnabled].
+  bool get isImagePassEnabled => _project.imagePass?.enabled ?? false;
+
   double get time => _uniforms.time;
   int get frame => _uniforms.frame;
   double get fps => _uniforms.frameRate;
@@ -492,6 +495,47 @@ class ShaderController
       activePass!.code = newCode;
       notifyListeners();
     }
+  }
+
+  /// Turns the Image pass on or off.
+  ///
+  /// With the Image pass off the shader draws no picture: [currentImage] is
+  /// cleared and the frames no longer cost GPU time. The Sound pass keeps
+  /// playing and time keeps running. Buffer passes still run every frame,
+  /// since the sound may read them. Use it when only a shader's sound is
+  /// wanted.
+  ///
+  /// To start without the picture, turn the pass off before the project is
+  /// compiled (`project.imagePass!.enabled = false`): its compile is skipped
+  /// too. Turning it on later compiles it then. The result is false when
+  /// that compile fails, and the pass stays off.
+  Future<bool> setImagePassEnabled(bool enabled) async {
+    final pass = _project.imagePass;
+    if (pass == null) return false;
+    if (pass.enabled == enabled) return true;
+    if (!enabled) {
+      pass.enabled = false;
+      final image = currentImageNotifier.value;
+      currentImageNotifier.value = null;
+      image?.dispose();
+      notifyListeners();
+      return true;
+    }
+    pass.enabled = true;
+    final gpuRenderer = _renderer.gpuRenderer;
+    if ((gpuRenderer.isGpuAvailable || gpuRenderer.isInitializing) &&
+        !gpuRenderer.hasPassPipeline(PassType.image)) {
+      // compilePass draws a frame once the pipeline is in.
+      final compiled = await compilePass(pass);
+      if (!compiled && !_isDisposed) {
+        pass.enabled = false;
+        notifyListeners();
+      }
+      return compiled;
+    }
+    if (!isPlaying && !isCompiling) unawaited(renderSingleFrame());
+    notifyListeners();
+    return true;
   }
 
   /// Sets the GLSL code of the Image pass.
@@ -1362,7 +1406,9 @@ class ShaderController
         keyboardRevision: hasKeyboard ? _keyboard.revision : null,
       );
       _keyboard.endFrame();
-      if (_isDisposed) {
+      // A frame that was in flight when the Image pass was turned off is not
+      // shown.
+      if (_isDisposed || _project.imagePass?.enabled == false) {
         img?.dispose();
         return;
       }

@@ -339,7 +339,9 @@ class _ShaderViewportState extends State<ShaderViewport>
                               size: renderSize,
                               painter: _ShaderImagePainter(image: image),
                             ),
-                            if (image == null)
+                            if (image == null &&
+                                widget.controller.project.imagePass?.enabled !=
+                                    false)
                               Center(
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,

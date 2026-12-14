@@ -1022,7 +1022,9 @@ class FlutterGpuRenderer {
   /// 1. Executes all enabled buffer passes (Buffer A -> Buffer B -> Buffer C -> Buffer D)
   ///    into offscreen ping-pong render targets.
   /// 2. Binds upstream and historical buffer textures to `iChannel0..3`.
-  /// 3. Executes the presentation pass (Image) to the display surface.
+  /// 3. Executes the presentation pass (Image) to the display surface. An
+  ///    Image pass that is turned off is skipped, and the frame returns no
+  ///    image.
   /// 4. Swaps ping-pong buffers for the next frame.
   ///
   /// The whole frame is recorded into one command buffer, and the future
@@ -1119,9 +1121,11 @@ class FlutterGpuRenderer {
         uploadAudioTexture(activeAudioChannel);
       }
 
-      // 1. Pick the passes this frame draws.
+      // 1. Pick the passes this frame draws. An Image pass that is turned
+      // off draws no picture: only the Buffer passes run.
       ShaderPass? presentationPass;
       String? commonCode;
+      var imageOff = false;
       for (int i = 0; i < 4; i++) {
         _frameBufferPasses[i] = null;
       }
@@ -1130,7 +1134,10 @@ class FlutterGpuRenderer {
           commonCode ??= pass.code;
           continue;
         }
-        if (!pass.enabled) continue;
+        if (!pass.enabled) {
+          if (pass.type == PassType.image) imageOff = true;
+          continue;
+        }
         if (pass.type == PassType.image) {
           presentationPass ??= pass;
           continue;
@@ -1140,27 +1147,36 @@ class FlutterGpuRenderer {
           _frameBufferPasses[bufferIndex] ??= pass;
         }
       }
-      presentationPass ??=
-          activePass ?? (passes.isNotEmpty ? passes.first : _emptyImagePass);
+      if (!imageOff) {
+        presentationPass ??=
+            activePass ?? (passes.isNotEmpty ? passes.first : _emptyImagePass);
+      }
 
-      final presentationPipeline =
-          _passPipelines[presentationPass.type] ??
-          _passPipelines[PassType.image];
-      if (presentationPipeline == null) {
+      final presentationPipeline = presentationPass == null
+          ? null
+          : _passPipelines[presentationPass.type] ??
+                _passPipelines[PassType.image];
+      if (presentationPass != null && presentationPipeline == null) {
         return null;
       }
 
       // 2. Get every target ready before recording, so nothing else reaches
       // the GPU while a pass's command buffer is open.
+      var lastBuffer = _noBuffer;
       for (int i = 0; i < 4; i++) {
         if (_frameBufferPasses[i] == null) continue;
         final type = _bufferOrder[i];
         if (!_passPipelines.containsKey(type) ||
             _preparePingPong(type, width, height) == null) {
           _frameBufferPasses[i] = null;
+        } else {
+          lastBuffer = i;
         }
       }
-      presentationFrame = _acquirePresentationFrame(width, height);
+      if (presentationPass == null && lastBuffer == _noBuffer) return null;
+      if (presentationPass != null) {
+        presentationFrame = _acquirePresentationFrame(width, height);
+      }
 
       final uniformHostBuffer = _uniformHostBuffer ??= gpu.gpuContext
           .createHostBuffer(blockLengthInBytes: _uniformBlockLengthInBytes);
@@ -1207,34 +1223,42 @@ class FlutterGpuRenderer {
           commonCode: commonCode,
           defaultResolutions: uniforms.channelResolution,
         );
-        bufferCommands.submit();
+        // With no picture, the last buffer's commands pace the frame.
+        if (presentationPass == null && i == lastBuffer) {
+          _submitFrame(bufferCommands);
+        } else {
+          bufferCommands.submit();
+        }
         commandBuffer = null;
         _bufferExecuted[i] = true;
       }
 
-      // 4. Record the presentation pass (Image) into the surface's texture.
-      // Every buffer that ran this frame is sampled with its fresh output.
-      final frameCommands = commandBuffer = gpu.gpuContext
-          .createCommandBuffer();
-      _recordPass(
-        commandBuffer: frameCommands,
-        target: presentationFrame.colorTexture,
-        viewport: _frameViewport,
-        hostBuffer: uniformHostBuffer,
-        scratch: scratch,
-        info: presentationPipeline,
-        pass: presentationPass,
-        selfBufferIndex: _noBuffer,
-        fallback: fallbackTex,
-        commonCode: commonCode,
-        defaultResolutions: uniforms.channelResolution,
-      );
+      if (presentationPass != null) {
+        final frame = presentationFrame!;
+        // 4. Record the presentation pass (Image) into the surface's texture.
+        // Every buffer that ran this frame is sampled with its fresh output.
+        final frameCommands = commandBuffer = gpu.gpuContext
+            .createCommandBuffer();
+        _recordPass(
+          commandBuffer: frameCommands,
+          target: frame.colorTexture,
+          viewport: _frameViewport,
+          hostBuffer: uniformHostBuffer,
+          scratch: scratch,
+          info: presentationPipeline!,
+          pass: presentationPass,
+          selfBufferIndex: _noBuffer,
+          fallback: fallbackTex,
+          commonCode: commonCode,
+          defaultResolutions: uniforms.channelResolution,
+        );
 
-      // 5. Publish the frame and submit its command buffer. The surface
-      // wants `present` before `submit`.
-      presentationFrame.present(frameCommands);
-      _submitFrame(frameCommands);
-      commandBuffer = null;
+        // 5. Publish the frame and submit its command buffer. The surface
+        // wants `present` before `submit`.
+        frame.present(frameCommands);
+        _submitFrame(frameCommands);
+        commandBuffer = null;
+      }
 
       // 6. Swap ping-pong buffers for executed buffer passes
       for (int i = 0; i < 4; i++) {
@@ -1244,7 +1268,8 @@ class FlutterGpuRenderer {
       }
 
       _lastRenderError = null;
-      // 7. Hand the result to Flutter as a ui.Image.
+      // 7. Hand the result to Flutter as a ui.Image (none without a picture).
+      if (presentationPass == null) return null;
       return _imageSurface?.currentUiImage;
     } catch (e) {
       // A no-op once the frame was presented.

@@ -411,6 +411,20 @@ void main() {
 
 ---
 
+### 6. Sound Only (`setImagePassEnabled`)
+
+A shader with a Sound pass can play without drawing its picture. Turn the Image pass off and the frames cost almost no GPU time, while the sound keeps playing:
+
+```dart
+await controller.setImagePassEnabled(false); // sound only
+await controller.setImagePassEnabled(true);  // picture back
+```
+
+- Keep the `ShaderViewport` on screen: it supplies the frame ticks the controller runs on. While the picture is off it shows nothing, not even its loading placeholder.
+- `Buffer A`..`D` passes still run every frame, since the sound may read them.
+- To start without the picture, set `project.imagePass!.enabled = false` before the first compile. The Image pass is then compiled only when it is turned on, and `setImagePassEnabled(true)` returns `false` if that compile fails.
+- The switch is not saved with the project.
+
 ## Example Applications
 
 The package includes three runnable example suites in the `example` folder:
