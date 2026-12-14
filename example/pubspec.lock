@@ -304,10 +304,10 @@ packages:
     dependency: transitive
     description:
       name: flutter_soloud
-      sha256: "168201d7f39b4dd568311cbba7a904f89c0219a9005dbc9ddddd2b5f89bcd974"
+      sha256: "7876261b7307c84898cdc5b1992f0940445b1cacc92b5d70dc0fd8980d4ad32a"
       url: "https://pub.dev"
     source: hosted
-    version: "5.5.1"
+    version: "5.6.0"
   flutter_test:
     dependency: "direct dev"
     description: flutter

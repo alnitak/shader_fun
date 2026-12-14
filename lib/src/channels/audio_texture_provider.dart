@@ -290,12 +290,13 @@ class SoLoudAudioChannel extends AudioChannel {
     _bus = null;
     if (bus == null) return;
     try {
-      bus.dispose();
+      bus.dispose().ignore();
     } catch (_) {}
   }
 
-  /// Stops this channel's track and frees its source and bus. The channel
-  /// stays usable: [initAudio] or [resume] load the track again.
+  /// Stops this channel's track and frees its source and bus. A playing
+  /// track fades out over [kSoLoudFade] first. The channel stays usable:
+  /// [initAudio] or [resume] load the track again.
   Future<void> releaseAudio() async {
     _initGeneration++;
     _loadedChannels.remove(this);
@@ -310,7 +311,7 @@ class SoLoudAudioChannel extends AudioChannel {
     if (soloud.isInitialized) {
       if (handle != null) {
         try {
-          await soloud.stop(handle);
+          await soloud.stop(handle, fadeOut: kSoLoudFade);
         } catch (_) {}
       }
       if (source != null) {
@@ -332,7 +333,14 @@ class SoLoudAudioChannel extends AudioChannel {
 
   /// Initializes flutter_soloud visualization and audio playback.
   /// Supports network URLs (`http://`, `https://`), local files (`file://`, `/`), and assets.
-  Future<void> initAudio({String? assetPath, String? src}) async {
+  ///
+  /// The track fades in over [kSoLoudFade] as it starts. With [paused] it
+  /// waits paused, and fades in when it is resumed.
+  Future<void> initAudio({
+    String? assetPath,
+    String? src,
+    bool paused = false,
+  }) async {
     final generation = ++_initGeneration;
     try {
       final soloud = sl.SoLoud.instance;
@@ -392,9 +400,14 @@ class SoLoudAudioChannel extends AudioChannel {
       _startVisualization(soloud, ownBus: true);
       final bus = _bus;
       _soundHandle = bus != null
-          ? bus.play(source, looping: true)
-          : soloud.play(source, looping: true);
-      _isPlaying = true;
+          ? bus.play(source, looping: true, paused: paused, fadeIn: kSoLoudFade)
+          : soloud.play(
+              source,
+              looping: true,
+              paused: paused,
+              fadeIn: kSoLoudFade,
+            );
+      _isPlaying = !paused;
     } catch (e) {
       // Fallback to synthetic waves if audio device is unavailable
       debugPrint('[SoLoudAudioChannel] initAudio failed: $e');
@@ -408,19 +421,22 @@ class SoLoudAudioChannel extends AudioChannel {
     }
   }
 
+  /// Pauses the track. It fades out over [kSoLoudFade].
   Future<void> pause() async {
     if (_soundHandle != null && _isPlaying) {
       try {
-        sl.SoLoud.instance.setPause(_soundHandle!, true);
+        sl.SoLoud.instance.setPause(_soundHandle!, true, fade: kSoLoudFade);
       } catch (_) {}
       _isPlaying = false;
     }
   }
 
+  /// Resumes the track, or loads it again after [releaseAudio]. It fades in
+  /// over [kSoLoudFade].
   Future<void> resume() async {
     if (_soundHandle != null && !_isPlaying) {
       try {
-        sl.SoLoud.instance.setPause(_soundHandle!, false);
+        sl.SoLoud.instance.setPause(_soundHandle!, false, fade: kSoLoudFade);
       } catch (_) {}
       _isPlaying = true;
     } else if (_soundHandle == null && src != null && src!.isNotEmpty) {
@@ -428,12 +444,16 @@ class SoLoudAudioChannel extends AudioChannel {
     }
   }
 
+  /// Moves the track to [position]. A playing track fades out, moves and
+  /// fades in again, each fade over [kSoLoudFade]; the future completes once
+  /// it has moved.
   Future<void> seek(Duration position) async {
-    if (_soundHandle != null) {
-      try {
-        sl.SoLoud.instance.seek(_soundHandle!, position);
-      } catch (_) {}
+    final handle = _soundHandle;
+    if (handle != null) {
       _playbackTime = position.inMilliseconds / 1000.0;
+      try {
+        await sl.SoLoud.instance.seek(handle, position, fade: kSoLoudFade);
+      } catch (_) {}
     }
   }
 

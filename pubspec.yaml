@@ -35,7 +35,7 @@ dependencies:
     path: ../flutter_recorder
   flutter_scene: #^0.24.5
     path: ../flutter_scene/packages/flutter_scene
-  flutter_soloud: ^5.5.1
+  flutter_soloud: ^5.6.0
     # path: ../flutter_soloud
   flat_buffers: ^25.9.23
   hooks: ^2.0.0

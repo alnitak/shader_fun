@@ -204,19 +204,43 @@ class SoundPassEngine {
       _currentBlockOffset = 0.0;
       _currentSampleOffset = 0;
 
-      // Register the active voice handle BEFORE pushing chunks so SoLoud's
-      // BufferStream::checkBuffering() finds an active handle immediately.
-      _soundHandle = SoLoud.instance.play(source, paused: _isPaused);
-      _realtimeStream?.bindActiveVoice(_soundHandle);
+      bool superseded() =>
+          gen != _startGeneration ||
+          !_isStreaming ||
+          !identical(_audioSource, source);
 
-      // Pre-buffer 2 initial chunks.
-      for (int i = 0; i < 2; i++) {
-        if (gen != _startGeneration ||
-            !_isStreaming ||
-            !identical(_audioSource, source)) {
-          return;
+      // The sound fades in as it starts: a sound that does not start from
+      // silence clicks.
+      if (_isReactive) {
+        // A new voice of a realtime stream plays what is already queued, so
+        // the first two chunks go in before it starts. Started on an empty
+        // ring, its fade in would run out in the silence before the first
+        // chunk arrives, and the sound would start at full level.
+        for (int i = 0; i < 2; i++) {
+          if (superseded()) return;
+          await _renderAndPushNextChunk();
         }
-        await _renderAndPushNextChunk();
+        if (superseded()) return;
+        _soundHandle = SoLoud.instance.play(
+          source,
+          paused: _isPaused,
+          fadeIn: kSoLoudFade,
+        );
+        _realtimeStream?.bindActiveVoice(_soundHandle);
+      } else {
+        // Register the active voice handle BEFORE pushing chunks so SoLoud's
+        // BufferStream::checkBuffering() finds an active handle immediately.
+        _soundHandle = SoLoud.instance.play(
+          source,
+          paused: _isPaused,
+          fadeIn: kSoLoudFade,
+        );
+
+        // Pre-buffer 2 initial chunks.
+        for (int i = 0; i < 2; i++) {
+          if (superseded()) return;
+          await _renderAndPushNextChunk();
+        }
       }
 
       if (gen != _startGeneration || !_isStreaming) return;
@@ -377,37 +401,60 @@ class SoundPassEngine {
     return Uint8List.fromList(bytes).buffer.asFloat32List(0, length);
   }
 
-  /// Pauses audio playback.
+  /// Pauses audio playback. The sound fades out over [kSoLoudFade].
   void pause() {
     if (!_isStreaming || _isPaused) return;
     _isPaused = true;
     final handle = _soundHandle;
     if (handle != null) {
       try {
-        SoLoud.instance.setPause(handle, true);
+        SoLoud.instance.setPause(handle, true, fade: kSoLoudFade);
       } catch (_) {}
     }
   }
 
-  /// Resumes audio playback.
+  /// Resumes audio playback. The sound fades in over [kSoLoudFade].
   void resume() {
     if (!_isStreaming || !_isPaused) return;
     _isPaused = false;
     final handle = _soundHandle;
     if (handle != null) {
       try {
-        SoLoud.instance.setPause(handle, false);
+        SoLoud.instance.setPause(handle, false, fade: kSoLoudFade);
       } catch (_) {}
     }
     unawaited(_checkAndFillBuffer());
   }
 
-  /// Rewinds audio stream back to t = 0.0s.
+  /// How long a fade out takes to be heard to its end: the audio SoLoud has
+  /// already mixed ahead plays first, then the fade, finished at the end of
+  /// a mix.
+  static final Duration _kFadeOutHeard =
+      kSoLoudFade +
+      Duration(microseconds: (kSoLoudRenderAheadFrames * 1e6 / 44100).round()) +
+      const Duration(milliseconds: 15);
+
+  /// Rewinds audio stream back to t = 0.0s. A playing sound fades out, and
+  /// fades in again from the start.
   Future<void> rewind() async {
     if (!_isStreaming) return;
     final gen = ++_startGeneration;
-    _activeChunkRenderToken = null;
     final source = _audioSource;
+    final handle = _soundHandle;
+
+    // Chunks rendered while the sound fades out would be dropped with the
+    // rest of the queue: hold them back meanwhile.
+    final hold = Object();
+    _activeChunkRenderToken = hold;
+    final heard = handle != null && !_isPaused;
+    if (heard) {
+      try {
+        SoLoud.instance.setPause(handle, true, fade: kSoLoudFade);
+      } catch (_) {}
+      await Future<void>.delayed(_kFadeOutHeard);
+      if (gen != _startGeneration || !_isStreaming) return;
+    }
+
     if (source != null) {
       try {
         final realtime = _realtimeStream;
@@ -422,9 +469,19 @@ class SoundPassEngine {
 
     _currentBlockOffset = 0.0;
     _currentSampleOffset = 0;
+    if (identical(_activeChunkRenderToken, hold)) {
+      _activeChunkRenderToken = null;
+    }
     await _renderAndPushNextChunk();
     if (gen != _startGeneration || !_isStreaming) return;
     await _renderAndPushNextChunk();
+    if (gen != _startGeneration || !_isStreaming) return;
+    // Paused meanwhile with [pause]: it stays paused.
+    if (heard && !_isPaused) {
+      try {
+        SoLoud.instance.setPause(handle, false, fade: kSoLoudFade);
+      } catch (_) {}
+    }
   }
 
   void _stopStream() {
@@ -433,8 +490,9 @@ class SoundPassEngine {
 
     final source = _audioSource;
     if (source != null) {
+      // The sound fades out before its source goes, instead of being cut.
       try {
-        SoLoud.instance.disposeSource(source);
+        SoLoud.instance.disposeSource(source, fadeOut: kSoLoudFade).ignore();
       } catch (_) {}
       _audioSource = null;
     }

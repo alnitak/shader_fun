@@ -64,6 +64,12 @@ const int kCustomUniformsSizeBytes = kMaxCustomUniformSlots * 16;
 /// Half of SoLoud's default mix buffer of 2048 frames.
 const int kSoLoudRenderAheadFrames = 1024;
 
+/// How long a sound fades in or out when it starts, pauses, resumes, moves
+/// or stops. A sound cut at full level is heard as a click; 20 ms removes it
+/// and is too short to be heard as a fade. The fade starts after the audio
+/// SoLoud has already mixed ahead (see [kSoLoudRenderAheadFrames]).
+const Duration kSoLoudFade = Duration(milliseconds: 20);
+
 /// Total uniform buffer size in bytes uploaded to the GPU `FrameInfo` block.
 const int kTotalUniformBufferSize =
     kStandardUniformsSizeBytes + kCustomUniformsSizeBytes;

@@ -814,7 +814,7 @@ class ShaderController
       if (channel is SoLoudAudioChannel &&
           channel.src != null &&
           channel.src!.isNotEmpty) {
-        channel.initAudio(src: channel.src).then((_) {
+        channel.initAudio(src: channel.src, paused: !isPlaying).then((_) {
           if (!isPlaying) {
             channel.pause();
           }
@@ -1220,7 +1220,8 @@ class ShaderController
         if (ch is SoLoudAudioChannel) {
           if (ch.src != null && ch.src!.isNotEmpty) {
             try {
-              await ch.initAudio(src: ch.src);
+              // Started paused, the track is not heard before the pause.
+              await ch.initAudio(src: ch.src, paused: !isPlaying);
               if (stale()) return;
               if (!isPlaying) {
                 await ch.pause();
