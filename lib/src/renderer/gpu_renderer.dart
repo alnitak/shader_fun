@@ -1016,6 +1016,7 @@ class FlutterGpuRenderer {
 
     renderPass.setColorBlendEnable(false);
     renderPass.draw(fullScreenQuad ? 6 : pass.vertexCount);
+    info.drawn = true;
   }
 
   /// Executes the multi-pass GPU pipeline:
@@ -1036,12 +1037,19 @@ class FlutterGpuRenderer {
   /// later, such as a sound chunk, would wait behind that queue: the audio
   /// buffer runs dry and the sound drops out. A backend that does not report
   /// completion within [_kFrameCompletionTimeout] is not waited on again.
+  ///
+  /// On Android, a frame asked for while the app has no surface (before its
+  /// first frame, in the background or with the screen off) waits until it
+  /// has one: drawing then can freeze the app on the OpenGL ES backend.
   Future<ui.Image?> renderFrame({
     required CommonUniforms uniforms,
     required List<ShaderPass> passes,
     ShaderPass? activePass,
     AudioChannel? activeAudioChannel,
   }) async {
+    if (_isGpuAvailable && !gpu.gpuReadyOutsideFrame) {
+      if (!await _awaitGpuReady()) return null;
+    }
     _frameCompletion = null;
     final image = _renderFrame(
       uniforms: uniforms,
@@ -1056,6 +1064,27 @@ class FlutterGpuRenderer {
       if (!reported) _frameCompletionUnreliable = true;
     }
     return image;
+  }
+
+  /// Waits until the GPU can run work recorded outside a frame, and tells
+  /// whether this renderer is still in use.
+  ///
+  /// Before Flutter 3.53, Android's OpenGL ES backend blocks the UI thread for
+  /// good on a draw that builds a pipeline while the app has no surface:
+  /// before its first frame, or with the screen off (flutter/flutter#193890).
+  /// A compile, a forced frame and the sound engine's timer all draw outside
+  /// the frames Flutter schedules. Callers skip the wait when
+  /// [gpu.gpuReadyOutsideFrame] is true: always outside Android, and on
+  /// Android once the GPU has been seen to run and while frames are running.
+  ///
+  /// A frame waits whenever the GPU may be unavailable: nobody sees it, and
+  /// that backend holds its completion until the app is back, which would
+  /// stop frames from being paced. A sound chunk waits only for a pipeline
+  /// that has not drawn yet ([_PassPipeline.drawn]): once it is built, its
+  /// draws do not block, and the sound goes on in the background.
+  Future<bool> _awaitGpuReady() async {
+    await gpu.awaitGpuReady();
+    return !_isDisposed;
   }
 
   /// Longest wait for the GPU to report a frame done.
@@ -1301,6 +1330,10 @@ class FlutterGpuRenderer {
   /// [blockSample] is the index of the chunk's first sample. Pass it when the
   /// caller counts samples: [blockOffset] times [sampleRate], rounded, is used
   /// otherwise.
+  ///
+  /// On Android, the first chunk of a newly compiled sound waits, while the
+  /// app has no surface, until it has one, as a frame does in [renderFrame].
+  /// Later chunks do not wait.
   Future<Uint8List?> renderSoundPass({
     required ShaderPass soundPass,
     required double blockOffset,
@@ -1312,6 +1345,12 @@ class FlutterGpuRenderer {
     String? commonCode,
   }) async {
     if (!await ensureInitialized()) return null;
+    // A pipeline that has drawn does not wait, so the sound goes on while the
+    // app is in the background.
+    final drawn = _passPipelines[PassType.sound]?.drawn ?? true;
+    if (!drawn && !gpu.gpuReadyOutsideFrame && !await _awaitGpuReady()) {
+      return null;
+    }
 
     final pipelineInfo = _passPipelines[PassType.sound];
     final quadView = _quadVertexView;
@@ -1568,6 +1607,11 @@ class _PassPipeline {
   /// The source the pipeline was compiled from (Common tab included), when
   /// the caller gave it.
   final String? code;
+
+  /// Set once the pipeline has drawn: the GPU has built it, and later draws
+  /// find it built. Building it is the step that can block on Android's
+  /// OpenGL ES backend while the app has no surface.
+  bool drawn = false;
 
   bool _analyzed = false;
   String? _fragmentSource;

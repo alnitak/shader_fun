@@ -9,11 +9,33 @@ import 'dart:math' as math;
 
 import 'package:flutter_scene/scene.dart' show FlutterScene;
 import 'package:scene_core/src/gpu/gpu.dart';
+import 'package:scene_core/src/gpu/raster_sync.dart';
 
 // `Texture.asImage()` and `GpuImageSurface.currentUiImage`, Flutter's view of
 // an engine texture.
 export 'package:flutter_scene/gpu.dart' show ImageSurfaceImage, TextureAsImage;
 export 'package:scene_core/src/gpu/gpu.dart';
+export 'package:scene_core/src/gpu/raster_sync.dart' show awaitGpuReady;
+
+/// Whether GPU work recorded outside a frame can run now without first
+/// awaiting [awaitGpuReady]. Always true outside Android.
+///
+/// Before Flutter 3.53, Android's OpenGL ES backend blocks the UI thread for
+/// good on a draw that builds a pipeline while the app has no surface: before
+/// its first frame, or with the screen off (flutter/flutter#193890). On
+/// Android this is true once [awaitGpuReady] has seen the GPU run and while
+/// frames are running. Where it cannot tell, in an isolate without Flutter's
+/// scheduler binding, it answers false, so the work waits rather than risk the
+/// hang.
+// TODO(gles-surfaceless-draw): Remove with flutter_scene's helpers once the
+// minimum Flutter is 3.53, which no longer blocks on the raster thread.
+bool get gpuReadyOutsideFrame {
+  try {
+    return gpuReadyForWorkOutsideFrame;
+  } catch (_) {
+    return false;
+  }
+}
 
 /// Installs Flutter as the engine's host, and with it the GPU backend the
 /// platform draws through. Does nothing once a host is in place.
