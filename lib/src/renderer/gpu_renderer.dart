@@ -324,11 +324,7 @@ class FlutterGpuRenderer {
       gpu.PixelFormat.r32g32b32a32Float,
       gpu.PixelFormat.r16g16b16a16Float,
     ]) {
-      if (context.supportsTextureFormat(
-        format,
-        renderTarget: true,
-        shaderRead: true,
-      )) {
+      if (context.supportsTextureFormat(format)) {
         return _bufferFormat = format;
       }
     }
@@ -340,8 +336,6 @@ class FlutterGpuRenderer {
     if (cached != null) return cached;
     final supportsFloat32 = gpu.gpuContext.supportsTextureFormat(
       gpu.PixelFormat.r32g32b32a32Float,
-      renderTarget: true,
-      shaderRead: true,
     );
     return _soundFormat = supportsFloat32
         ? gpu.PixelFormat.r32g32b32a32Float
