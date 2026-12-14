@@ -64,35 +64,6 @@ Future<ShaderLibrary?> loadPrebuiltShaderLibrary(String assetKey) async {
   return null;
 }
 
-extension GpuContextExt on GpuContext {
-  /// Probes whether a given [format] is supported by testing a minimal texture allocation.
-  bool supportsTextureFormat(
-    PixelFormat format, {
-    bool renderTarget = false,
-    bool shaderRead = false,
-  }) {
-    try {
-      final tex = createTexture(
-        StorageMode.devicePrivate,
-        1,
-        1,
-        format: format,
-        enableRenderTargetUsage: renderTarget,
-        enableShaderReadUsage: shaderRead,
-      );
-      final valid = tex.isValid;
-      // The probe texture has served its purpose; on the web it would
-      // otherwise live until its wrapper is garbage collected.
-      try {
-        gpuHost.releaseTexture(tex);
-      } catch (_) {}
-      return valid;
-    } catch (_) {
-      return false;
-    }
-  }
-}
-
 extension TextureMipExt on Texture {
   /// Calculates the mip level width for 2D textures.
   int getMipLevelWidth(int level) => math.max(1, width >> level);
