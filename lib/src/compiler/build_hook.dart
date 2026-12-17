@@ -8,7 +8,7 @@ import 'dart:typed_data';
 
 import 'package:hooks/hooks.dart';
 import 'package:scene_core/src/gpu/shared/sidecar_hash.dart';
-import 'package:scene_world_3d/src/generated_assets/wgsl_sidecar.dart';
+import 'package:scene3d/src/generated_assets/wgsl_sidecar.dart';
 
 import '../core/shader_types.dart';
 import 'impellerc_runner_io.dart';

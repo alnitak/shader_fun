@@ -3,15 +3,11 @@
 # Overrides only apply from the root package of a resolution, so the example
 # repeats the ones shader_fun needs for the sibling flutter_scene checkout.
 dependency_overrides:
-  flutter_scene_3d:
-    path: ../../flutter_scene/packages/flutter_scene_3d
-  flutter_scene_core:
-    path: ../../flutter_scene/packages/flutter_scene_core
   scene:
     path: ../../flutter_scene/packages/scene
   scene_core:
     path: ../../flutter_scene/packages/scene_core
   scene_text:
     path: ../../flutter_scene/packages/scene_text
-  scene_world_3d:
-    path: ../../flutter_scene/packages/scene_world_3d
+  scene3d:
+    path: ../../flutter_scene/packages/scene3d

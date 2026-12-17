@@ -286,20 +286,6 @@ packages:
       relative: true
     source: path
     version: "0.24.4"
-  flutter_scene_3d:
-    dependency: "direct overridden"
-    description:
-      path: "../../flutter_scene/packages/flutter_scene_3d"
-      relative: true
-    source: path
-    version: "0.24.4"
-  flutter_scene_core:
-    dependency: "direct overridden"
-    description:
-      path: "../../flutter_scene/packages/flutter_scene_core"
-      relative: true
-    source: path
-    version: "0.24.4"
   flutter_soloud:
     dependency: transitive
     description:
@@ -645,6 +631,13 @@ packages:
       relative: true
     source: path
     version: "0.5.0"
+  scene3d:
+    dependency: "direct overridden"
+    description:
+      path: "../../flutter_scene/packages/scene3d"
+      relative: true
+    source: path
+    version: "0.24.4"
   scene_core:
     dependency: "direct overridden"
     description:
@@ -659,13 +652,6 @@ packages:
       relative: true
     source: path
     version: "0.1.0-dev"
-  scene_world_3d:
-    dependency: "direct overridden"
-    description:
-      path: "../../flutter_scene/packages/scene_world_3d"
-      relative: true
-    source: path
-    version: "0.24.4"
   scrollable_positioned_list:
     dependency: transitive
     description:

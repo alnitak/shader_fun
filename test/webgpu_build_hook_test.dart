@@ -5,8 +5,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks/hooks.dart';
-import 'package:scene_world_3d/src/generated_assets/tint_binary.dart';
-import 'package:scene_world_3d/src/generated_assets/wgsl_sidecar.dart';
+import 'package:scene3d/src/generated_assets/tint_binary.dart';
+import 'package:scene3d/src/generated_assets/wgsl_sidecar.dart';
 import 'package:shader_fun/shader_fun.dart';
 import 'package:shader_fun/src/compiler/build_hook.dart';
 
