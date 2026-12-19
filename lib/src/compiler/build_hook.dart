@@ -226,13 +226,28 @@ Future<int> precompilePackageShaders({
     );
   }
 
+  // The folders searched are dependencies too, so the build runs again when a
+  // shader is added to one, or the folder itself appears. A file dependency
+  // only notices a change to a file the last build saw.
+  void recordFolders(Directory root, List<FileSystemEntity> entries) {
+    recordedDependencies?.add(root.uri);
+    if (recordedDependencies == null) return;
+    for (final folder in entries.whereType<Directory>()) {
+      recordedDependencies.add(folder.uri);
+    }
+  }
+
   // 2. JSON shader files under shaders/ and assets/
   for (final dirName in const ['shaders', 'assets']) {
     final dir = Directory('${packageRoot.path}/$dirName');
-    if (!dir.existsSync()) continue;
+    if (!dir.existsSync()) {
+      recordFolders(dir, const []);
+      continue;
+    }
+    final entries = dir.listSync(recursive: true, followLinks: true);
+    recordFolders(dir, entries);
     final jsonFiles =
-        dir
-            .listSync(recursive: true, followLinks: true)
+        entries
             .whereType<File>()
             .where((f) => f.path.toLowerCase().endsWith('.json'))
             .toList()
@@ -246,10 +261,13 @@ Future<int> precompilePackageShaders({
 
   // 3. Inline shaders inside lib/**/*.dart
   final libDir = Directory('${packageRoot.path}/lib');
-  if (libDir.existsSync()) {
+  if (!libDir.existsSync()) {
+    recordFolders(libDir, const []);
+  } else {
+    final entries = libDir.listSync(recursive: true, followLinks: true);
+    recordFolders(libDir, entries);
     final dartFiles =
-        libDir
-            .listSync(recursive: true, followLinks: true)
+        entries
             .whereType<File>()
             .where((f) => f.path.toLowerCase().endsWith('.dart'))
             .toList()
