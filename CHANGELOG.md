@@ -19,6 +19,7 @@
 - fix: a sound pass that reacts to uniforms or channels no longer drops out when the picture is expensive to draw (a flash of lightning in a large window, for example). Frames now wait for the GPU instead of queueing up ahead of the sound, and the sound is buffered further ahead while frames are slow
 - fix: `samp` in a sound shader stays exact for 13 hours of playback at 44.1 kHz (12 hours at 48 kHz). It used to lose precision after six minutes, which turned noise dull and gritty. `time` is still a 32-bit float: compute long-running phases and noise from `samp`
 - example: *GPU Sound 3: Rain* is rebuilt on published measurements. Rain on ten surfaces with drips and passing showers, wind that picks up and eases off, with gusts, trees, howls and whistles, thunder with close cracks, cloud flashes, the return strokes of real lightning and the echoes and reverb of the land around. Loud thunder no longer distorts. Birds and crickets can join in: songbirds by day or by night, and field and tree crickets that chirp faster when it is warm
+- example: *Dancing Flutter* really dances. It finds the beat of the track and lands its hops on it; the bass sets how big it moves, the mids drive its steps and twists, the highs wave its arms, and the disco floor lights up with the spectrum. It also draws far faster: 60 fps where it used to run at 10 to 30. To dance to another song, pick it on the `Image` pass's `iChannel0`
 
 ## 1.0.3 (24 Nov 2026)
 - Feed reactive sound passes through a flutter_soloud realtime stream

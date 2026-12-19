@@ -442,7 +442,7 @@ An in-depth interactive GLSL workstation and IDE:
   - *GPU Sound 3: Rain* (`GPU_sound3_Rain.json` — rain, wind and thunder, birds and crickets synthesized in the `Sound` pass from published measurements, each with an on/off switch and a level. `Common` holds the parameters: rain intensity, variation, drop size, closeness, drips and one of ten surfaces (grass, puddles, window, tin roof, tent, under trees, pavement, car roof, roof tiles, umbrella); wind speed, variation, gusts, direction, trees (conifers, in leaf, bare), howl, whistle and rumble; thunder frequency, distance, claps, return strokes, cloud flashes, length, reverb, brightness and width; how many birds sing, day or night singers, their distance and the echo around; how many crickets call, their distance, the share of tree crickets and the temperature; stereo width, master gain and seed. Ripples, slanted streaks and lightning in the visuals stay in sync with the sound)
   - *Heartfelt* (procedural rainy window with texture channels and depth blur)
   - *Mouse Paint Eroded Mountains* (multi-pass ping-pong terrain simulation)
-  - *Dancing Flutter* (multi-pass audio-reactive visualizer)
+  - *Dancing Flutter* (`Dancing_Flutter.json` — the Flutter logo dances to the music. `Buffer A` listens to the bass, mids and highs, picks out kicks, snares and hats and keeps a beat clock in time with the kicks; the `Image` pass hops on the beat, steps and twists with the mids and waves the top bar with the highs, on a disco floor lit by the spectrum. Pick another song on the `Image` pass's `iChannel0`; drag to look from another side)
 
 To run the studio app:
 
