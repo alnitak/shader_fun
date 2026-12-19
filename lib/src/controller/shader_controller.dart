@@ -818,6 +818,8 @@ class ShaderController
           if (!isPlaying) {
             channel.pause();
           }
+          // The track has moved to this channel.
+          if (!_isDisposed) _bindAudioChannelListener();
         });
       } else if (channel is MicAudioChannel) {
         channel.startListening();
@@ -1355,7 +1357,25 @@ class ShaderController
     return false;
   }
 
+  /// The audio channel that fills the audio texture and follows play and
+  /// pause: the first one of the active pass, or else of any pass. A music
+  /// channel without a track gives way to the one that holds the track,
+  /// since only one track plays at a time: showing another pass with a
+  /// music input of its own, or one that has no file, would otherwise
+  /// silence the texture and leave the track playing through a pause.
   AudioChannel? _findActiveAudioChannel() {
+    final first = _firstAudioChannel();
+    if (first is SoLoudAudioChannel && !first.hasTrack) {
+      for (final pass in _project.passes) {
+        for (final ch in pass.channels) {
+          if (ch is SoLoudAudioChannel && ch.hasTrack) return ch;
+        }
+      }
+    }
+    return first;
+  }
+
+  AudioChannel? _firstAudioChannel() {
     final active = activePass;
     if (active != null) {
       for (final ch in active.channels) {

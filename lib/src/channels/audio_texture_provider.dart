@@ -232,6 +232,11 @@ class SoLoudAudioChannel extends AudioChannel {
   @override
   bool get isPlaying => _isPlaying;
 
+  /// Whether the channel holds a track, playing or paused. One track plays
+  /// at a time, so a channel whose track another channel has taken over
+  /// holds none.
+  bool get hasTrack => _audioSource != null;
+
   @override
   double get time => _playbackTime;
 
