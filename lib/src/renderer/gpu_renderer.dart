@@ -1041,6 +1041,10 @@ class FlutterGpuRenderer {
   /// On Android, a frame asked for while the app has no surface (before its
   /// first frame, in the background or with the screen off) waits until it
   /// has one: drawing then can freeze the app on the OpenGL ES backend.
+  ///
+  /// On WebGPU, a frame that draws a pipeline for the first time waits while
+  /// the browser builds it in the background (see [_defersPipelineBuilds]),
+  /// and is then drawn as usual.
   Future<ui.Image?> renderFrame({
     required CommonUniforms uniforms,
     required List<ShaderPass> passes,
@@ -1050,13 +1054,31 @@ class FlutterGpuRenderer {
     if (_isGpuAvailable && !gpu.gpuReadyOutsideFrame) {
       if (!await _awaitGpuReady()) return null;
     }
-    _frameCompletion = null;
-    final image = _renderFrame(
-      uniforms: uniforms,
-      passes: passes,
-      activePass: activePass,
-      activeAudioChannel: activeAudioChannel,
-    );
+    ui.Image? image;
+    final waitForBuilds = Stopwatch();
+    while (true) {
+      _frameCompletion = null;
+      _framePipelinePending = false;
+      // Past the deadline, the frame builds what it lacks inside its draws.
+      final defer =
+          _defersPipelineBuilds &&
+          waitForBuilds.elapsed < _kPipelineBuildTimeout;
+      if (defer) gpu.deferUnbuiltPipelines = true;
+      try {
+        image = _renderFrame(
+          uniforms: uniforms,
+          passes: passes,
+          activePass: activePass,
+          activeAudioChannel: activeAudioChannel,
+        );
+      } finally {
+        if (defer) gpu.deferUnbuiltPipelines = false;
+      }
+      if (!_framePipelinePending) break;
+      waitForBuilds.start();
+      await _whenPipelinesBuilt();
+      if (_isDisposed) return null;
+    }
     final completion = _frameCompletion;
     _frameCompletion = null;
     if (completion != null && !_frameCompletionUnreliable) {
@@ -1085,6 +1107,40 @@ class FlutterGpuRenderer {
   Future<bool> _awaitGpuReady() async {
     await gpu.awaitGpuReady();
     return !_isDisposed;
+  }
+
+  /// Whether frames let the backend build a pipeline in the background.
+  ///
+  /// WebGPU builds a pipeline at the first draw that uses it, for that draw's
+  /// target and textures. Built inside the draw, it holds up the browser's GPU
+  /// process while the driver compiles the shader: a large one froze the whole
+  /// page, the app's own widgets too, for 300 ms or more at its first frame.
+  /// Off the frame the build runs beside the page, and only that frame waits.
+  ///
+  /// Sound chunks still build inside the draw: a chunk cannot be put off.
+  static const bool _defersPipelineBuilds = kIsWeb && gpu.useWebGpuBackend;
+
+  /// Longest a frame waits for its pipelines to build off the frame, after
+  /// which it builds them inside its draws.
+  static const Duration _kPipelineBuildTimeout = Duration(seconds: 10);
+
+  /// Set by [_renderFrame] when a draw was put off because its pipeline is
+  /// still building ([gpu.PipelinePending]). Nothing of that frame was shown,
+  /// and its buffers were not swapped.
+  bool _framePipelinePending = false;
+
+  /// Completes once no pipeline of this renderer is building off the frame,
+  /// or after [_kPipelineBuildTimeout].
+  Future<void> _whenPipelinesBuilt() async {
+    final waited = Stopwatch()..start();
+    while (!_isDisposed && waited.elapsed < _kPipelineBuildTimeout) {
+      if (_passPipelines.values.every(
+        (info) => gpu.isPipelineReady(info.pipeline),
+      )) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 8));
+    }
   }
 
   /// Longest wait for the GPU to report a frame done.
@@ -1308,6 +1364,13 @@ class FlutterGpuRenderer {
           gpu.discardCommandBuffer(commandBuffer);
         } catch (_) {}
       }
+      if (e is gpu.PipelinePending) {
+        // A pipeline of this frame is building off the frame (WebGPU), and the
+        // draw that needed it encoded nothing. The frame is dropped with its
+        // buffers unswapped, so drawing it again repeats it exactly.
+        _framePipelinePending = true;
+        return null;
+      }
       final message = 'GPU renderFrame error: $e';
       if (message != _lastRenderError) {
         _lastRenderError = message;
@@ -1333,7 +1396,8 @@ class FlutterGpuRenderer {
   ///
   /// On Android, the first chunk of a newly compiled sound waits, while the
   /// app has no surface, until it has one, as a frame does in [renderFrame].
-  /// Later chunks do not wait.
+  /// On WebGPU, it waits while the browser builds its pipeline in the
+  /// background (see [_defersPipelineBuilds]). Later chunks do not wait.
   Future<Uint8List?> renderSoundPass({
     required ShaderPass soundPass,
     required double blockOffset,
@@ -1356,8 +1420,63 @@ class FlutterGpuRenderer {
     final quadView = _quadVertexView;
     if (pipelineInfo == null || quadView == null) return null;
 
+    gpu.Texture? soundTex;
+    final waitForBuilds = Stopwatch();
+    while (soundTex == null) {
+      final defer =
+          _defersPipelineBuilds &&
+          !pipelineInfo.drawn &&
+          waitForBuilds.elapsed < _kPipelineBuildTimeout;
+      soundTex = _recordSoundChunk(
+        soundPass: soundPass,
+        pipelineInfo: pipelineInfo,
+        blockOffset: blockOffset,
+        sampleRate: sampleRate,
+        blockSample: blockSample,
+        width: width,
+        height: height,
+        uniforms: uniforms,
+        commonCode: commonCode,
+        deferBuild: defer,
+      );
+      if (soundTex != null) break;
+      // Anything but a pipeline still building is an error, reported already.
+      if (!_soundPipelinePending) return null;
+      waitForBuilds.start();
+      await _whenPipelinesBuilt();
+      // A sound compiled meanwhile has a chunk of its own to render.
+      if (_isDisposed ||
+          !identical(_passPipelines[PassType.sound], pipelineInfo)) {
+        return null;
+      }
+    }
+
+    return extractSoundPassPcmBytes(soundTex, width, height);
+  }
+
+  /// Set by [_recordSoundChunk] when the draw was put off because the sound's
+  /// pipeline is still building ([gpu.PipelinePending]).
+  bool _soundPipelinePending = false;
+
+  /// Records and submits one sound chunk into the sound texture, and returns
+  /// it, or null when the chunk could not be drawn.
+  ///
+  /// With [deferBuild], an unbuilt pipeline is built off the frame: the chunk
+  /// is not drawn, and [_soundPipelinePending] is set.
+  gpu.Texture? _recordSoundChunk({
+    required ShaderPass soundPass,
+    required _PassPipeline pipelineInfo,
+    required double blockOffset,
+    required double sampleRate,
+    required int? blockSample,
+    required int width,
+    required int height,
+    required CommonUniforms? uniforms,
+    required String? commonCode,
+    required bool deferBuild,
+  }) {
+    _soundPipelinePending = false;
     gpu.CommandBuffer? commandBuffer;
-    final gpu.Texture soundTex;
     try {
       var texture = _soundTexture;
       if (texture == null ||
@@ -1373,7 +1492,6 @@ class FlutterGpuRenderer {
           enableShaderReadUsage: true,
         );
       }
-      soundTex = texture;
 
       final fallbackTex = _getDefaultTexture();
       if (fallbackTex == null) return null;
@@ -1407,28 +1525,38 @@ class FlutterGpuRenderer {
       // The buffers are sampled as the last finished frame left them.
       final soundCommands = commandBuffer = gpu.gpuContext
           .createCommandBuffer();
-      _recordPass(
-        commandBuffer: soundCommands,
-        target: soundTex,
-        viewport: _soundViewport,
-        hostBuffer: hostBuffer,
-        scratch: scratch,
-        info: pipelineInfo,
-        pass: soundPass,
-        selfBufferIndex: _noBuffer,
-        fallback: fallbackTex,
-        commonCode: commonCode,
-        defaultResolutions: uniforms?.channelResolution,
-        fullScreenQuad: true,
-      );
+      if (deferBuild) gpu.deferUnbuiltPipelines = true;
+      try {
+        _recordPass(
+          commandBuffer: soundCommands,
+          target: texture,
+          viewport: _soundViewport,
+          hostBuffer: hostBuffer,
+          scratch: scratch,
+          info: pipelineInfo,
+          pass: soundPass,
+          selfBufferIndex: _noBuffer,
+          fallback: fallbackTex,
+          commonCode: commonCode,
+          defaultResolutions: uniforms?.channelResolution,
+          fullScreenQuad: true,
+        );
+      } finally {
+        if (deferBuild) gpu.deferUnbuiltPipelines = false;
+      }
       soundCommands.submit();
       commandBuffer = null;
       _lastSoundError = null;
+      return texture;
     } catch (e) {
       if (commandBuffer != null) {
         try {
           gpu.discardCommandBuffer(commandBuffer);
         } catch (_) {}
+      }
+      if (e is gpu.PipelinePending) {
+        _soundPipelinePending = true;
+        return null;
       }
       final message = 'Error rendering sound pass: $e';
       if (message != _lastSoundError) {
@@ -1441,8 +1569,6 @@ class FlutterGpuRenderer {
         _channelTexturesScratch[i] = null;
       }
     }
-
-    return extractSoundPassPcmBytes(soundTex, width, height);
   }
 
   void dispose() {
