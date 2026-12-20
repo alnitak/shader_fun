@@ -1,3 +1,6 @@
+## Unreleased
+- feat: `ShaderController.soundBuffering` sets the latency of a sound pass that reacts to uniforms or channels: small blocks for one-shot effects, larger ones for steady ambiences. It can change while the sound plays. The default is unchanged
+
 ## 1.1.1 (20 Dec 2026)
 - fix(build hook): an app with no `assets/` or `shaders/` folder failed to build with "Flutter failed to list directory"
 

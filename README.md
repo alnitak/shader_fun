@@ -425,6 +425,30 @@ await controller.setImagePassEnabled(true);  // picture back
 - To start without the picture, set `project.imagePass!.enabled = false` before the first compile. The Image pass is then compiled only when it is turned on, and `setImagePassEnabled(true)` returns `false` if that compile fails.
 - The switch is not saved with the project.
 
+### 7. Sound Latency (`soundBuffering`)
+
+A Sound pass that reads custom uniforms or channels is *reactive*: it is computed in short blocks while it plays, so a change of a uniform is heard after the blocks already queued. `soundBuffering` sets the size of those blocks and how many stay queued:
+
+```dart
+final controller = ShaderController(
+  initialProject: project,
+  soundBuffering: SoundBuffering.lowLatency, // footsteps, one-shot effects
+);
+controller.soundBuffering = SoundBuffering.smooth; // a steady ambience
+controller.soundBuffering = const SoundBuffering(blockRows: 4, minBlocks: 2);
+```
+
+| Preset | Block | Queued at least | Latency added at 44.1 kHz |
+|---|---|---|---|
+| `lowLatency` | 512 samples | 2 blocks | 23 ms |
+| `balanced` (default) | 2,048 samples | 2 blocks | 93 ms |
+| `smooth` | 4,096 samples | 3 blocks | 279 ms |
+
+- `blockRows` is 1 to 32 rows of 256 samples, `minBlocks` 1 to 8. A change applies from the next block, while the sound plays.
+- The output device adds its own buffer on top, and the queue grows on its own while visual frames are slow, so a slow frame does not starve the sound.
+- Smaller blocks cost more GPU submissions and readbacks per second. On WebGPU each readback takes about a frame, so very small blocks may not keep up there.
+- To start a one-shot sound in the first block that can still hear it, set its start time to `soundPassEngine.currentBlockOffset + soundPassEngine.blockSamples / soundPassEngine.sampleRate`.
+
 ## Example Applications
 
 The package includes three runnable example suites in the `example` folder:

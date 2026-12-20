@@ -32,6 +32,7 @@ class ShaderController
     ui.Size initialResolution = const ui.Size(800, 450),
     TickerProvider? vsync,
     bool autoPlay = false,
+    this._soundBuffering = SoundBuffering.balanced,
   }) : _project = initialProject ?? ShaderProject.empty(),
        _uniforms = CommonUniforms(resolution: initialResolution),
        _vsync = vsync,
@@ -91,12 +92,26 @@ class ShaderController
   AudioChannel? _boundAudioChannel;
   SoundPassEngine? _soundPassEngine;
 
+  SoundBuffering _soundBuffering;
+
   /// Dedicated audio synthesis engine for [PassType.sound].
   SoundPassEngine get soundPassEngine => _soundPassEngine ??= SoundPassEngine(
     renderer: _renderer.gpuRenderer,
     uniformsProvider: () => _uniforms,
     commonCodeProvider: () => _project.commonPass?.code,
+    buffering: _soundBuffering,
   );
+
+  /// How a reactive sound pass (one that reads custom uniforms or channels)
+  /// is buffered: small blocks and a short queue for a low latency, larger
+  /// ones for a steady ambience. A change applies from the next block, while
+  /// the sound plays. See [SoundBuffering].
+  SoundBuffering get soundBuffering => _soundBuffering;
+  set soundBuffering(SoundBuffering value) {
+    if (value == _soundBuffering) return;
+    _soundBuffering = value;
+    _soundPassEngine?.buffering = value;
+  }
 
   /// Fine-grained [listen.ValueNotifier] reactive state properties.
   final listen.ValueNotifier<bool> isPlayingNotifier;

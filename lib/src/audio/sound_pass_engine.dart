@@ -32,6 +32,72 @@ const int kReactiveSoundChunkSamples =
 /// Total bytes of stereo 32-bit float PCM per reactive chunk (2,048 * 2 * 4 = 16,384 bytes).
 const int kReactiveSoundChunkSizeBytes = kReactiveSoundChunkSamples * 2 * 4;
 
+/// How a reactive sound pass is buffered: the size of the blocks it is
+/// computed in, and how many blocks are kept queued ahead of what is heard.
+///
+/// Smaller blocks and a shorter queue lower the latency, the time between a
+/// change of a uniform and the moment it is heard: what a one-shot effect or
+/// a footstep needs. They cost more GPU submissions and readbacks per second,
+/// and leave less room for a slow frame. Larger blocks suit a steady
+/// ambience such as rain. The queue still grows on its own while visual
+/// frames are slow, so a slow frame does not starve the sound.
+///
+/// Only reactive passes use it: a pass with no inputs and no custom
+/// uniforms is computed in blocks of [kSoundChunkSamples].
+@immutable
+class SoundBuffering {
+  const SoundBuffering({
+    this.blockRows = kReactiveSoundTextureHeight,
+    this.minBlocks = 2,
+  }) : assert(blockRows >= 1 && blockRows <= maxBlockRows),
+       assert(minBlocks >= 1 && minBlocks <= maxMinBlocks);
+
+  /// Blocks of 512 samples (11.6 ms at 44.1 kHz), two of them queued.
+  static const SoundBuffering lowLatency = SoundBuffering(blockRows: 2);
+
+  /// The default: blocks of 2,048 samples (46.4 ms at 44.1 kHz), two of
+  /// them queued.
+  static const SoundBuffering balanced = SoundBuffering();
+
+  /// Blocks of 4,096 samples (92.9 ms at 44.1 kHz), three of them queued.
+  static const SoundBuffering smooth = SoundBuffering(
+    blockRows: 16,
+    minBlocks: 3,
+  );
+
+  /// Largest [blockRows]: blocks of 8,192 samples (186 ms at 44.1 kHz).
+  static const int maxBlockRows = 32;
+
+  /// Largest [minBlocks].
+  static const int maxMinBlocks = 8;
+
+  /// Rows of [kSoundTextureWidth] samples in a block, 1 to [maxBlockRows].
+  final int blockRows;
+
+  /// How many blocks are kept queued at least, 1 to [maxMinBlocks].
+  final int minBlocks;
+
+  /// Stereo frames in a block.
+  int get blockSamples => kSoundTextureWidth * blockRows;
+
+  /// The audio queued ahead of the playhead at least, in seconds, at
+  /// [sampleRate]: the latency this buffering adds to the output device's.
+  double minLatency(double sampleRate) => blockSamples * minBlocks / sampleRate;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SoundBuffering &&
+      other.blockRows == blockRows &&
+      other.minBlocks == minBlocks;
+
+  @override
+  int get hashCode => Object.hash(blockRows, minBlocks);
+
+  @override
+  String toString() =>
+      'SoundBuffering(blockRows: $blockRows, minBlocks: $minBlocks)';
+}
+
 /// Manages continuous procedural audio synthesis for [PassType.sound].
 ///
 /// For static shaders, renders 256x256 audio textures on the GPU in 512 KB chunks
@@ -53,6 +119,7 @@ class SoundPassEngine {
     this._renderer,
     this._uniformsProvider,
     this._commonCodeProvider,
+    this.buffering = SoundBuffering.balanced,
   });
 
   final FlutterGpuRenderer? _renderer;
@@ -68,10 +135,16 @@ class SoundPassEngine {
   /// Frames pushed to [_realtimeStream] since it was created or rewound.
   int _realtimeFramesPushed = 0;
 
-  /// Ring capacity of the reactive stream: eight reactive chunks (about
-  /// 370 ms at 44.1 kHz), room for the lead [_checkAndFillBuffer] keeps
-  /// when visual frames are slow.
-  static const int _kRealtimeBufferFrames = kReactiveSoundChunkSamples * 8;
+  /// Ring capacity of the reactive stream: eight of the largest blocks
+  /// (1.5 s at 44.1 kHz), room for the lead [_checkAndFillBuffer] keeps when
+  /// visual frames are slow, whatever the [buffering]. It is only a bound:
+  /// the lead itself is set by [buffering] and the frame times.
+  static const int _kRealtimeBufferFrames =
+      kSoundTextureWidth * SoundBuffering.maxBlockRows * 8;
+
+  /// How a reactive pass is buffered. A change applies from the next block,
+  /// while the sound plays.
+  SoundBuffering buffering;
 
   /// Recent cost of a visual frame, in seconds: the longest one, fading by
   /// [_kFrameCostFade] per frame.
@@ -101,11 +174,15 @@ class SoundPassEngine {
   bool get _isRenderingChunk => _activeChunkRenderToken != null;
 
   int get _activeTextureHeight =>
-      _isReactive ? kReactiveSoundTextureHeight : kSoundTextureHeight;
+      _isReactive ? buffering.blockRows : kSoundTextureHeight;
   int get _activeChunkSamples =>
-      _isReactive ? kReactiveSoundChunkSamples : kSoundChunkSamples;
-  int get _activeChunkSizeBytes =>
-      _isReactive ? kReactiveSoundChunkSizeBytes : kSoundChunkSizeBytes;
+      _isReactive ? buffering.blockSamples : kSoundChunkSamples;
+  int get _activeChunkSizeBytes => _activeChunkSamples * 2 * 4;
+
+  /// Stereo frames in the next block to be computed. A uniform set now is
+  /// heard from the block after it, at [currentBlockOffset] plus this many
+  /// samples: the block being computed keeps the values it started with.
+  int get blockSamples => _activeChunkSamples;
 
   /// Returns `true` if [soundPass] reads any input channel (`iChannel0..3`),
   /// has configured channels, or declares custom uniforms.
@@ -213,10 +290,11 @@ class SoundPassEngine {
       // silence clicks.
       if (_isReactive) {
         // A new voice of a realtime stream plays what is already queued, so
-        // the first two chunks go in before it starts. Started on an empty
-        // ring, its fade in would run out in the silence before the first
-        // chunk arrives, and the sound would start at full level.
-        for (int i = 0; i < 2; i++) {
+        // the queue is filled before it starts. Started on an empty ring, its
+        // fade in would run out in the silence before the first block
+        // arrives, and the sound would start at full level.
+        final prebuffer = buffering.minBlocks < 2 ? 2 : buffering.minBlocks;
+        for (int i = 0; i < prebuffer; i++) {
           if (superseded()) return;
           await _renderAndPushNextChunk();
         }
@@ -305,7 +383,7 @@ class SoundPassEngine {
           (realtime?.engineQuantumFrames ?? 0) + _activeChunkSamples;
       final frameTarget =
           (_frameCost * 1.5 * _sampleRate).ceil() + _activeChunkSamples;
-      var targetBufferFrames = _activeChunkSamples * 2;
+      var targetBufferFrames = _activeChunkSamples * buffering.minBlocks;
       if (quantumTarget > targetBufferFrames) {
         targetBufferFrames = quantumTarget;
       }
@@ -324,7 +402,10 @@ class SoundPassEngine {
                 realtime.availableToWrite >= _activeChunkSamples
           : soloud.getBufferSize(source) < targetBufferBytes;
 
-      final maxChunksPerCheck = _isReactive ? 6 : 1;
+      // Enough blocks to refill the queue from empty in one check.
+      final maxChunksPerCheck = _isReactive
+          ? (targetBufferFrames / _activeChunkSamples).ceil() + 1
+          : 1;
       int chunksPushed = 0;
       while (_isStreaming &&
           !_isPaused &&
