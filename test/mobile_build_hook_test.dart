@@ -93,9 +93,19 @@ void main() {
             folder('shaders/nested'),
             folder('lib'),
             folder('lib/src'),
-            // Not there yet: creating it runs the build again too.
-            folder('assets'),
+            // assets/ is not there: its shaders would need it listed in
+            // pubspec.yaml, which stands in for it.
+            File('${tempDir.path}/pubspec.yaml').uri,
           ]),
+        );
+        // The hooks runner lists every folder dependency, and a missing one
+        // fails the app's build.
+        expect(
+          deps.where((uri) => uri.path.endsWith('/')),
+          everyElement(
+            predicate<Uri>((uri) => Directory.fromUri(uri).existsSync()),
+          ),
+          reason: 'A folder dependency that does not exist breaks the build',
         );
         expect(
           deps.where((uri) => uri.path.endsWith('/')),
