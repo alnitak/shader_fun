@@ -1,4 +1,4 @@
-## Unreleased
+## 1.1.0 (20 Dec 2026)
 - feat: draws through the GPU layer of flutter_scene 0.25.1 (`scene_core`), on Impeller, WebGL2 and now WebGPU
 - requires Flutter 3.47.6 or newer, and flutter_soloud 5.6.1, which shader_fun re-exports: see its changelog for the changes to `seek`, `Bus.dispose` and `StreamSoundEvent`
 - feat(web): opt-in WebGPU backend (`--dart-define=flutter_scene.webgpu=true`). The build hook translates the app's shaders to WGSL when `flutter_scene_webgpu: true` is set under `hooks: user_defines:`; GLSL edited at runtime still needs WebGL2
