@@ -102,7 +102,8 @@ void main() {
           everyElement(
             predicate<Uri>((uri) => !uri.path.contains('flutter_scene_')),
           ),
-          reason: 'The generated folder must not make the build depend on '
+          reason:
+              'The generated folder must not make the build depend on '
               'its own output',
         );
       },
