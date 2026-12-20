@@ -20,6 +20,7 @@
 - fix: `samp` in a sound shader stays exact for 13 hours of playback at 44.1 kHz (12 hours at 48 kHz). It used to lose precision after six minutes, which turned noise dull and gritty. `time` is still a 32-bit float: compute long-running phases and noise from `samp`
 - example: *Dancing Flutter* really dances. It finds the beat of the track and lands its hops on it; the bass sets how big it moves, the mids drive its steps and twists, the highs wave its arms, and the disco floor lights up with the spectrum. It also draws far faster: 60 fps where it used to run at 10 to 30. To dance to another song, pick it on the `Image` pass's `iChannel0`
 - example: *GPU Sound 2: Il volo del calabrone* plays the real Flight of the Bumblebee: the whole piece, 101 bars read from a public-domain piano score, with its chords and dynamics. The bee on screen follows the melody. It now runs at full frame rate with WebGPU too
+- example: new *Math Sounds (20 Formulas)*: twenty functions drawn on the axes that you hear as the dot runs along each curve, from Fourier series, beats and a bouncing ball to the endlessly rising Shepard-Risset glissando, Euclidean rhythms, the logistic map, a heartbeat, a passing siren and the digits of pi. Every curve shows its name and formula
 
 ## 1.0.3 (24 Nov 2026)
 - Feed reactive sound passes through a flutter_soloud realtime stream

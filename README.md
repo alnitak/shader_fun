@@ -442,6 +442,7 @@ An in-depth interactive GLSL workstation and IDE:
   - *Heartfelt* (procedural rainy window with texture channels and depth blur)
   - *Mouse Paint Eroded Mountains* (multi-pass ping-pong terrain simulation)
   - *Dancing Flutter* (`Dancing_Flutter.json` — the Flutter logo dances to the music. `Buffer A` listens to the bass, mids and highs, picks out kicks, snares and hats and keeps a beat clock in time with the kicks; the `Image` pass hops on the beat, steps and twists with the mids and waves the top bar with the highs, on a disco floor lit by the spectrum. Pick another song on the `Image` pass's `iChannel0`; drag to look from another side)
+  - *Math Sounds (20 Formulas)* (`Math_Sounds_20_Formulas.json` — twenty functions y = f(x) drawn on the axes and played in real time: a dot runs along each curve and the `Sound` pass follows it. Fourier series, beats, a bouncing ball, the Shepard-Risset glissando, Euclidean rhythms, the Weierstrass curve, the logistic map, Collatz, Cantor, a heartbeat, 1/f music, a passing siren, the digits of pi and the heart curve, plus four favourites from *Math Sounds (10 Formulas)*. Each one shows its name and formula; `SEG` in `Common` repeats one of them)
 
 To run the studio app:
 
