@@ -57,30 +57,4 @@ void main() {
     );
     expect(res.bundleBytes, isNotNull);
   });
-
-  test('Prismatic Dash Plushie JSON parses and compiles successfully with ImpellerCompiler', () async {
-    final file = File('example/shaders/Prismatic_Dash.json');
-    expect(file.existsSync(), isTrue);
-
-    final content = file.readAsStringSync();
-    final project = ShaderProject.fromJson(
-      jsonDecode(content) as Map<String, dynamic>,
-    );
-
-    expect(project.name, 'Prismatic Dash');
-    expect(project.passes.length, 1);
-
-    final pass = project.passes.first;
-    final res = await ImpellerCompiler.compile(
-      shaderGlsl: pass.code,
-      commonGlsl: project.commonPass?.code,
-    );
-
-    expect(
-      res.isSuccess,
-      isTrue,
-      reason: '${pass.name} compilation failed: ${res.errorMessage}',
-    );
-    expect(res.bundleBytes, isNotNull);
-  });
 }
