@@ -227,8 +227,8 @@ Future<int> precompilePackageShaders({
   }
 
   // The folders searched are dependencies too, so the build runs again when a
-  // shader is added to one, or the folder itself appears. A file dependency
-  // only notices a change to a file the last build saw.
+  // shader is added to one. A file dependency only notices a change to a file
+  // the last build saw.
   void recordFolders(Directory root, List<FileSystemEntity> entries) {
     recordedDependencies?.add(root.uri);
     if (recordedDependencies == null) return;
@@ -237,11 +237,23 @@ Future<int> precompilePackageShaders({
     }
   }
 
+  // A folder that is not there cannot be a dependency: the hooks runner lists
+  // every folder dependency and fails the build on a missing one. The shaders
+  // of a new folder only reach the app once it is listed under the assets in
+  // pubspec.yaml, so pubspec.yaml stands in for it.
+  void recordMissingFolder() {
+    final pubspec = File('${packageRoot.path}/pubspec.yaml').uri;
+    if (recordedDependencies != null &&
+        !recordedDependencies.contains(pubspec)) {
+      recordedDependencies.add(pubspec);
+    }
+  }
+
   // 2. JSON shader files under shaders/ and assets/
   for (final dirName in const ['shaders', 'assets']) {
     final dir = Directory('${packageRoot.path}/$dirName');
     if (!dir.existsSync()) {
-      recordFolders(dir, const []);
+      recordMissingFolder();
       continue;
     }
     final entries = dir.listSync(recursive: true, followLinks: true);
@@ -262,7 +274,7 @@ Future<int> precompilePackageShaders({
   // 3. Inline shaders inside lib/**/*.dart
   final libDir = Directory('${packageRoot.path}/lib');
   if (!libDir.existsSync()) {
-    recordFolders(libDir, const []);
+    recordMissingFolder();
   } else {
     final entries = libDir.listSync(recursive: true, followLinks: true);
     recordFolders(libDir, entries);

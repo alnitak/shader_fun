@@ -1,3 +1,6 @@
+## 1.1.1 (20 Dec 2026)
+- fix(build hook): an app with no `assets/` or `shaders/` folder failed to build with "Flutter failed to list directory"
+
 ## 1.1.0 (20 Dec 2026)
 - feat: draws through the GPU layer of flutter_scene 0.25.1 (`scene_core`), on Impeller, WebGL2 and now WebGPU
 - requires Flutter 3.47.6 or newer, and flutter_soloud 5.6.1, which shader_fun re-exports: see its changelog for the changes to `seek`, `Bus.dispose` and `StreamSoundEvent`
