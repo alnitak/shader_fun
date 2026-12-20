@@ -62,6 +62,53 @@ void main() {
       },
     );
 
+    test(
+      'precompilePackageShaders depends on the folders it searches, so a new '
+      'shader file runs the build again',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('hook_deps_');
+        addTearDown(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        Directory('${tempDir.path}/shaders/nested').createSync(recursive: true);
+        Directory('${tempDir.path}/lib/src').createSync(recursive: true);
+        File('${tempDir.path}/lib/src/a.dart').writeAsStringSync('// none\n');
+
+        final deps = <Uri>[];
+        await precompilePackageShaders(
+          packageRoot: tempDir,
+          recordedDependencies: deps,
+          writeBundles: false,
+        );
+
+        // A folder dependency ends in a slash, which is how the hooks runner
+        // tells it from a file and compares the names in it.
+        Uri folder(String path) => Directory('${tempDir.path}/$path').uri;
+        expect(
+          deps,
+          containsAll(<Uri>[
+            folder('shaders'),
+            folder('shaders/nested'),
+            folder('lib'),
+            folder('lib/src'),
+            // Not there yet: creating it runs the build again too.
+            folder('assets'),
+          ]),
+        );
+        expect(
+          deps.where((uri) => uri.path.endsWith('/')),
+          everyElement(
+            predicate<Uri>((uri) => !uri.path.contains('flutter_scene_')),
+          ),
+          reason:
+              'The generated folder must not make the build depend on '
+              'its own output',
+        );
+      },
+    );
+
     test('precompilePackageShaders builds bundles for all example JSON and inline shaders on iOS', () async {
       final exampleDir = Directory('example');
       expect(exampleDir.existsSync(), isTrue);

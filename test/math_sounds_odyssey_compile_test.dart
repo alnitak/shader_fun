@@ -6,9 +6,10 @@ import 'package:shader_fun/shader_fun.dart';
 
 void main() {
   test(
-    'Math_Sounds_Odyssey compiles Common, Image, and Sound passes',
+    'Math Sounds (10 Formulas) compiles Common, Image, and Sound passes',
     () async {
-      final file = File('example/shaders/Math_Sounds_Odyssey.json');
+      // The shader this test was written for was renamed.
+      final file = File('example/shaders/Math_Sounds_10_Formulas.json');
       expect(file.existsSync(), isTrue);
 
       final project = ShaderProject.fromJson(

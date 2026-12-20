@@ -6,8 +6,6 @@ void main() {
     try {
       final f32 = gpu.gpuContext.supportsTextureFormat(
         gpu.PixelFormat.r32g32b32a32Float,
-        renderTarget: true,
-        shaderRead: true,
       );
       expect(f32, isNotNull);
     } catch (_) {

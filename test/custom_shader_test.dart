@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/web/shader_bundle_generated.dart' as sbg;
+import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as sbg;
 import 'package:shader_fun/shader_fun.dart';
 
 void main() {

@@ -102,7 +102,7 @@ At build time for mobile targets, `buildShaderFunBundles` discovers shaders in `
 
 ### Web Setup
 
-`shader_fun` uses **WebAssembly** and WebGL2 on the web. Audio playback and microphone capture require helper scripts in your `web/index.html`.
+`shader_fun` uses **WebAssembly** and WebGL2 on the web (or WebGPU, see below). Audio playback and microphone capture require helper scripts in your `web/index.html`.
 
 In your `web/index.html`, add the following scripts before `flutter_bootstrap.js`:
 
@@ -129,9 +129,34 @@ In your `web/index.html`, add the following scripts before `flutter_bootstrap.js
 > Cross-Origin-Embedder-Policy: require-corp
 > ```
 
+#### WebGPU (opt-in)
+
+With flutter_scene 0.25 the web build can draw through **WebGPU** instead of WebGL2:
+
+```sh
+flutter run -d chrome --dart-define=flutter_scene.webgpu=true
+```
+
+WebGPU runs WGSL, and the browser has no GLSL compiler to produce it, so on this backend a shader has to be known when the app is built. The build hook translates every shader it finds (the same ones it pre-compiles for mobile: JSON projects under `shaders/` and `assets/`, the starter passes, and `ShaderPass` sources in `lib/**/*.dart`) once the app's `pubspec.yaml` asks for it:
+
+```yaml
+hooks:
+  user_defines:
+    my_app: # your app's package name
+      flutter_scene_webgpu: true
+```
+
+This needs the `hook/build.dart` and the `flutter_scene_generated/` asset entry of the mobile setup above. Each shader gets a `flutter_scene_generated/sf_<hash>.shaderbundle.wgsl.json`; the first such build downloads flutter_scene's pinned `flutter_scene_tint` translator into `.dart_tool/`.
+
+What follows from that:
+
+- GLSL written or edited while the app runs (a live editor) cannot compile on WebGPU: `compile` reports it as an error. Such apps belong on the WebGL2 build, which stays the default.
+- A shader that the translator cannot take does not fail the build. The reason is reported in place of the image when that shader is loaded.
+- Without the `--dart-define` nothing changes: the app draws through WebGL2 and compiles GLSL in the browser.
+
 ### Microphone Permissions (for Live Audio Inputs)
 
-If you use microphone channels (`MicChannel`) to drive audio-reactive visualizers, configure platform permissions:
+If you use microphone channels (`MicAudioChannel`) to drive audio-reactive visualizers, configure platform permissions:
 
 - **macOS**:
   - Add `NSMicrophoneUsageDescription` to `macos/Runner/Info.plist`.
@@ -254,28 +279,28 @@ Each pass supports up to 4 input channels:
 final pass = project.imagePass!;
 
 // 1. Static 2D Texture Image
-pass.channels[0] = TextureChannel(
-  source: 'assets/textures/wood.png',
+pass.setChannel(0, TextureChannel(
+  src: 'assets/textures/wood.png',
   vflip: true, // Flips vertically to match texture coordinate conventions
-  filter: TextureFilter.linear,
-  wrap: TextureWrap.repeat,
-);
+  filter: ChannelFilter.linear,
+  wrap: ChannelWrap.repeat,
+));
 
 // 2. Audio File (Frequency & Waveform Spectrum)
-pass.channels[1] = AudioChannel(
-  source: 'assets/audio/synth.mp3',
-);
+pass.setChannel(1, SoLoudAudioChannel(
+  src: 'assets/audio/synth.mp3',
+));
 
 // 3. Live Microphone Input
-pass.channels[2] = MicChannel();
+pass.setChannel(2, MicAudioChannel());
 
 // 4. Ping-Pong Buffer Loop (reads previous frame of Buffer A)
-pass.channels[3] = BufferChannel(
-  bufferType: PassType.bufferA,
-);
+pass.setChannel(3, BufferChannel(
+  bufferIndex: 0, // 0 = Buffer A, 1 = Buffer B, ...
+));
 
 // 5. Live Interactive Flutter Widget
-pass.channels[0] = WidgetChannel(
+pass.setChannel(0, WidgetChannel(
   width: 500,
   height: 380,
   pixelRatio: 2.0,
@@ -284,7 +309,7 @@ pass.channels[0] = WidgetChannel(
   verticalPercentile: (0.05, 0.95),
   interactive: true, // Forwards taps, drags, mouse wheel, and keyboard
   child: MyInteractiveWidget(),
-);
+));
 
 await controller.loadProject(project);
 ```
@@ -386,6 +411,20 @@ void main() {
 
 ---
 
+### 6. Sound Only (`setImagePassEnabled`)
+
+A shader with a Sound pass can play without drawing its picture. Turn the Image pass off and the frames cost almost no GPU time, while the sound keeps playing:
+
+```dart
+await controller.setImagePassEnabled(false); // sound only
+await controller.setImagePassEnabled(true);  // picture back
+```
+
+- Keep the `ShaderViewport` on screen: it supplies the frame ticks the controller runs on. While the picture is off it shows nothing, not even its loading placeholder.
+- `Buffer A`..`D` passes still run every frame, since the sound may read them.
+- To start without the picture, set `project.imagePass!.enabled = false` before the first compile. The Image pass is then compiled only when it is turned on, and `setImagePassEnabled(true)` returns `false` if that compile fails.
+- The switch is not saved with the project.
+
 ## Example Applications
 
 The package includes three runnable example suites in the `example` folder:
@@ -400,10 +439,10 @@ An in-depth interactive GLSL workstation and IDE:
 - **Channel Setup Dialog**: Configure channels interactively (select textures, audio files, mic inputs, buffers, or keyboard).
 - **Bundled Showcase**: Includes complex multi-pass, physics, and audio-reactive shaders stored in `example/shaders`:
   - *Colliding Balls* (`colliding_balls.json` — multi-pass 2D elastic collision physics with mouse-controlled blue ball, configurable `Common` parameters, and reactive GPU collision sound)
-  - *GPU Sound 3: Rain* (`GPU_sound3_Rain.json` — procedural rain synthesized in the `Sound` pass, with on/off switches for rain, wind and thunder, intensity, drop size, surface, closeness, wind and stereo parameters plus dedicated thunder controls (distance, claps, return strokes, length, decay, echo, brightness, width) in `Common`; ripples and lightning in the visuals stay in sync with the sound)
   - *Heartfelt* (procedural rainy window with texture channels and depth blur)
   - *Mouse Paint Eroded Mountains* (multi-pass ping-pong terrain simulation)
-  - *Dancing Flutter* (multi-pass audio-reactive visualizer)
+  - *Dancing Flutter* (`Dancing_Flutter.json` — the Flutter logo dances to the music. `Buffer A` listens to the bass, mids and highs, picks out kicks, snares and hats and keeps a beat clock in time with the kicks; the `Image` pass hops on the beat, steps and twists with the mids and waves the top bar with the highs, on a disco floor lit by the spectrum. Pick another song on the `Image` pass's `iChannel0`; drag to look from another side)
+  - *Math Sounds (20 Formulas)* (`Math_Sounds_20_Formulas.json` — twenty functions y = f(x) drawn on the axes and played in real time: a dot runs along each curve and the `Sound` pass follows it. Fourier series, beats, a bouncing ball, the Shepard-Risset glissando, Euclidean rhythms, the Weierstrass curve, the logistic map, Collatz, Cantor, a heartbeat, 1/f music, a passing siren, the digits of pi and the heart curve, plus four favourites from *Math Sounds (10 Formulas)*. Each one shows its name and formula; `SEG` in `Common` repeats one of them)
 
 To run the studio app:
 

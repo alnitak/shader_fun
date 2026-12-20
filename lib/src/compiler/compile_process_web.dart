@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 
 // ignore: implementation_imports
-import 'package:flutter_scene/src/gpu/web/shader_bundle_generated.dart' as sbg;
+import 'package:scene_core/src/gpu/web/shader_bundle_generated.dart' as sbg;
 import 'package:flat_buffers/flat_buffers.dart' as fb;
 
 import '../core/common_uniforms.dart';
@@ -59,6 +61,8 @@ layout(std140) uniform FrameInfo {
     vec4 iMouse;
     vec4 iDate;
     float iSampleRate;
+    float iBlockSampleLo;
+    float iBlockSampleHi;
     vec3 iChannelResolution[4];
     // ${CommonUniforms.maxCustomUniformSlots} vec4 registers = ${CommonUniforms.customUniformsSizeBytes} bytes reserved for custom uniforms.
     // Total FrameInfo buffer size: ${CommonUniforms.totalUniformBufferSize} bytes.
@@ -185,7 +189,7 @@ $sanitizedUserGlsl
     sb.writeln('''
 void main() {
     float pixelIndex = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * float($soundTextureWidth);
-    int samp = int(pixelIndex + round(iBlockOffset * iSampleRate));
+    int samp = int(pixelIndex) + int(iBlockSampleHi) * 65536 + int(iBlockSampleLo);
     float time = float(samp) / iSampleRate;
 
     vec2 sound = $callMainSound;
@@ -443,6 +447,20 @@ Uint8List _buildWebShaderBundle({
     ),
     _buildField(
       b,
+      name: 'iBlockSampleLo',
+      offsetInBytes: 68,
+      vecSize: 1,
+      totalSizeInBytes: 4,
+    ),
+    _buildField(
+      b,
+      name: 'iBlockSampleHi',
+      offsetInBytes: 72,
+      vecSize: 1,
+      totalSizeInBytes: 4,
+    ),
+    _buildField(
+      b,
       name: 'iChannelResolution',
       offsetInBytes: 80,
       vecSize: 3,
@@ -532,7 +550,7 @@ String _cleanWebGlShaderError(String raw) {
   );
   logPart = logPart.replaceFirst(
     RegExp(
-      r'^Exception:\s*Failed to link shader program:\s*',
+      r'^Exception:\s*Failed to link (?:shader )?program:\s*',
       multiLine: false,
     ),
     '',
@@ -550,7 +568,137 @@ String _cleanWebGlShaderError(String raw) {
   return cleaned.isNotEmpty ? cleaned.join('\n') : raw.trim();
 }
 
+/// A 1x1 target for [_throwIfPipelineFailed] to open a pass on.
+gpu.Texture? _probeTarget;
+
+/// Completes once the driver has finished building [pipeline], without
+/// blocking the page while it does.
+///
+/// WebGL2 compiles and links in the background where the browser has
+/// `KHR_parallel_shader_compile`, and reading the result early would wait for
+/// it on the main thread. Where the status cannot be polled the pipeline
+/// reports ready at once, and the wait happens in [_throwIfPipelineFailed].
+Future<void> _whenPipelineBuilt(gpu.RenderPipeline pipeline) async {
+  const pollInterval = Duration(milliseconds: 4);
+  final deadline = Stopwatch()..start();
+  while (!gpu.isPipelineReady(pipeline)) {
+    // Past this, wait on the result the blocking way rather than poll forever.
+    if (deadline.elapsed > const Duration(seconds: 30)) return;
+    await Future<void>.delayed(pollInterval);
+  }
+}
+
+/// Throws the compile or link error of [pipeline], if it has one.
+///
+/// Since flutter_scene 0.25 the WebGL2 backend only issues the compile and
+/// the link when shaders and pipelines are created, and reports a failure at
+/// the first draw that uses the program. A draw of no vertices is that draw:
+/// it makes the backend read the result, and draws nothing.
+void _throwIfPipelineFailed(gpu.RenderPipeline pipeline) {
+  final context = gpu.gpuContext;
+  final target = _probeTarget ??= context.createTexture(
+    gpu.StorageMode.devicePrivate,
+    1,
+    1,
+    enableRenderTargetUsage: true,
+    enableShaderReadUsage: false,
+  );
+  final commands = context.createCommandBuffer();
+  try {
+    final pass = commands.createRenderPass(
+      gpu.RenderTarget.singleColor(gpu.ColorAttachment(texture: target)),
+    );
+    pass.bindPipeline(pipeline);
+    pass.draw(0);
+  } finally {
+    commands.submit();
+  }
+}
+
+/// What the build hook recorded when it failed to translate the shader of
+/// [assetKey] to WGSL, or null when it recorded nothing.
+Future<String?> _loadWgslTranslationError(String assetKey) async {
+  for (final key in [assetKey, 'packages/shader_fun/$assetKey']) {
+    try {
+      final message = await rootBundle.loadString(
+        '$key.wgsl.error',
+        cache: false,
+      );
+      if (message.trim().isNotEmpty) return message.trim();
+    } catch (_) {
+      // No failure was recorded under this key.
+    }
+  }
+  return null;
+}
+
+/// Finds the WGSL the build generated for a shader, which is the only form
+/// the WebGPU backend runs: there is no GLSL compiler in the browser to turn
+/// to. The shader is identified by the hash of its prepared sources, the same
+/// one the build hook names its bundles by.
+Future<CompileResult> _loadWebGpuShader({
+  required String vertexGlsl,
+  required String fragmentGlsl,
+}) async {
+  final hash = ImpellerCompiler.computeBundleHash(
+    vertexGlsl: vertexGlsl,
+    fragmentGlsl: fragmentGlsl,
+  );
+  final assetKey = ImpellerCompiler.bundleAssetKeyForHash(hash);
+  try {
+    gpu.ensureGpuHostInstalled();
+    await gpu.initializeGpuBackend();
+  } catch (e) {
+    return CompileResult.error('WebGPU is not available: $e');
+  }
+
+  final gpu.ShaderLibrary? library;
+  try {
+    library = await gpu.loadPrebuiltShaderLibrary(assetKey);
+  } catch (e) {
+    return CompileResult.error(
+      'Could not load the WebGPU build of this shader ($assetKey): $e',
+    );
+  }
+  if (library == null) {
+    final translationError = await _loadWgslTranslationError(assetKey);
+    if (translationError != null) {
+      return CompileResult.error(
+        'The build could not translate this shader to WGSL for WebGPU '
+        '($assetKey):\n$translationError',
+      );
+    }
+    return CompileResult.error(
+      'No WebGPU build of this shader was found ($assetKey).\n'
+      'The WebGPU backend runs shaders translated to WGSL when the app is '
+      'built; it cannot compile GLSL in the browser. Shaders the build hook '
+      'can see (shader JSON files and ShaderPass sources) are translated '
+      'when `flutter_scene_webgpu: true` is set under `hooks: user_defines:` '
+      'for the packages that build them. Code written or edited at runtime '
+      'needs the WebGL2 build: drop '
+      '--dart-define=flutter_scene.webgpu=true.',
+    );
+  }
+  try {
+    // Looking the shaders up is what compiles their WGSL.
+    if (library['QuadVertex'] == null || library['ShaderFragment'] == null) {
+      return CompileResult.error(
+        'The WebGPU build of this shader ($assetKey) is missing QuadVertex '
+        'or ShaderFragment.',
+      );
+    }
+  } catch (e) {
+    return CompileResult.error(
+      'The WebGPU build of this shader ($assetKey) failed to compile: $e',
+    );
+  }
+  return CompileResult.prebuilt(assetKey, shaderLibrary: library);
+}
+
 /// Web-compatible runtime shader compilation using browser WebGL2 engine.
+///
+/// On the WebGPU backend nothing is compiled here: the shader's pre-built
+/// WGSL is looked up instead, see [_loadWebGpuShader].
 Future<CompileResult> runImpellerCompile({
   required String quadVertexShader,
   required String wrappedFragGlsl,
@@ -561,6 +709,12 @@ Future<CompileResult> runImpellerCompile({
   PassType passType = PassType.image,
   ShaderPassMode mode = ShaderPassMode.shaderToy,
 }) async {
+  if (kIsWeb && gpu.useWebGpuBackend) {
+    return _loadWebGpuShader(
+      vertexGlsl: quadVertexShader,
+      fragmentGlsl: wrappedFragGlsl,
+    );
+  }
   try {
     final userCode = rawUserGlsl ?? wrappedFragGlsl;
     final codeForChannels =
@@ -657,6 +811,7 @@ Future<CompileResult> runImpellerCompile({
 
     // On Web, validate compilation and linking against the browser WebGL2 context
     if (kIsWeb) {
+      gpu.ensureGpuHostInstalled();
       final byteData = ByteData.sublistView(bundleBytes);
       final lib = await gpu.loadShaderLibraryFromBytesAsync(byteData);
       if (lib == null) {
@@ -668,8 +823,14 @@ Future<CompileResult> runImpellerCompile({
       final vert = lib['QuadVertex'];
       final frag = lib['ShaderFragment'];
       if (vert != null && frag != null) {
-        gpu.gpuContext.createRenderPipeline(vert, frag);
+        final pipeline = gpu.gpuContext.createRenderPipeline(vert, frag);
+        await _whenPipelineBuilt(pipeline);
+        _throwIfPipelineFailed(pipeline);
       }
+
+      // The renderer adopts the library just built, so the shaders are not
+      // compiled and linked a second time when it loads the bundle.
+      return CompileResult.success(bundleBytes, shaderLibrary: lib);
     }
 
     return CompileResult.success(bundleBytes);

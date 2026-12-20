@@ -23,6 +23,11 @@ class ImpellerCompiler {
   static bool shaderUsesChannel(String code, int channelIndex) =>
       ImpellerCompilerCore.shaderUsesChannel(code, channelIndex);
 
+  /// The channels [code] references outside of comments, as a bit mask: bit N
+  /// is set when `iChannelN` appears.
+  static int channelUsageMask(String code) =>
+      ImpellerCompilerCore.channelUsageMask(code);
+
   /// Extracts user-declared custom uniforms from GLSL code.
   /// Looks for top-level `uniform <type> <name>;` lines where type is
   /// `float`, `int`, `vec2`, `vec3`, or `vec4`.
@@ -48,6 +53,12 @@ class ImpellerCompiler {
     commonGlsl: commonGlsl,
     customUniformSlots: customUniformSlots,
   );
+
+  /// The first sample of a sound block as the `(iBlockSampleLo,
+  /// iBlockSampleHi)` pair the sound wrappers read: `hi * 65536 + lo ==
+  /// sample`, with `lo` in `0 .. 65535`.
+  static (double lo, double hi) blockSampleHalves(int sample) =>
+      ImpellerCompilerCore.blockSampleHalves(sample);
 
   /// Wraps user sound shader GLSL with Vulkan GLSL 4.60 headers, uniform buffers,
   /// optional samplers, macros, and standard main() entry point for PassType.sound.

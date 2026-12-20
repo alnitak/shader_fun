@@ -49,6 +49,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.2"
+  brotli_fast:
+    dependency: transitive
+    description:
+      name: brotli_fast
+      sha256: "1acc8f2170c4582bd7dc475f2ff5a19971866915e26e5bb2f1318833897dd8fc"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.0"
   characters:
     dependency: transitive
     description:
@@ -77,10 +85,10 @@ packages:
     dependency: transitive
     description:
       name: code_assets
-      sha256: "828110d598123b5ea96c00c9f3c72105bf79f8ee36c20a39b26209ade421ec57"
+      sha256: "1ef22a0be3af9370bd9481ac76db114db92bfe75d5ca2b2d7bc911764478a4d9"
       url: "https://pub.dev"
     source: hosted
-    version: "2.1.0"
+    version: "2.2.0"
   collection:
     dependency: transitive
     description:
@@ -239,10 +247,10 @@ packages:
     dependency: transitive
     description:
       name: flutter_gpu_shaders
-      sha256: "1e8c5438c24e79629f5688c7b5dfd2b7cf09b36b443a806bc8c083cd8c04644a"
+      sha256: "7f01082ae88cd5eda3e3aa65335129c8c8838513d35788c229289e87e452c0c1"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.2"
+    version: "0.5.3"
   flutter_highlight:
     dependency: "direct main"
     description:
@@ -268,26 +276,26 @@ packages:
     dependency: transitive
     description:
       name: flutter_recorder
-      sha256: "520b5236a6dc5a5327251592a37c072375c8a1d11ea6f4d1d59c5666d04f7efd"
+      sha256: "1db36bdb63ea1e3340600cebe093d450d023cfbdbb48d459194d84d14e72fc4e"
       url: "https://pub.dev"
     source: hosted
-    version: "2.0.8"
+    version: "2.1.0"
   flutter_scene:
     dependency: transitive
     description:
       name: flutter_scene
-      sha256: f5664db6e568dec6e92d100fef0b7771436f06764efa4ca0f8e660133ece213a
+      sha256: "193e49cd4e1b0c253813f52cf0f26e017c8a5b68b2f9b3c11dc6c3b92266010e"
       url: "https://pub.dev"
     source: hosted
-    version: "0.24.5"
+    version: "0.25.1"
   flutter_soloud:
     dependency: transitive
     description:
       name: flutter_soloud
-      sha256: a6790d87ba46c7b5ee9f121810e2c442346698a0ef13403d450d734d60086208
+      sha256: "8ba769d6f837b84b764d76f95d38a78f9c2557dfd2e5591d3fc818b031582507"
       url: "https://pub.dev"
     source: hosted
-    version: "5.3.2"
+    version: "5.6.1"
   flutter_test:
     dependency: "direct dev"
     description: flutter
@@ -462,10 +470,10 @@ packages:
     dependency: "direct main"
     description:
       name: material_ui
-      sha256: a6b19012df437a356cbc01f8ea22a105e07194c47c9a6009da0032a0ce35c4ab
+      sha256: "222670e8b0340f8dd873b21e7a5fcc7fd1872402faa3b21848cd6d96366a3c88"
       url: "https://pub.dev"
     source: hosted
-    version: "1.11.1"
+    version: "1.12.0"
   meta:
     dependency: transitive
     description:
@@ -486,10 +494,10 @@ packages:
     dependency: transitive
     description:
       name: native_toolchain_c
-      sha256: "90eaad8059ebc2004a63810a4696ea9acdb02473e47ed3b6b3bafb100ac77e31"
+      sha256: "120b6fc66acd8a5ddeaeb1e59b78836bb3ec9919bd9d9dfb1e2401985710c2c0"
       url: "https://pub.dev"
     source: hosted
-    version: "0.19.5"
+    version: "0.19.6"
   objective_c:
     dependency: transitive
     description:
@@ -622,10 +630,34 @@ packages:
     dependency: transitive
     description:
       name: scene
-      sha256: "0a3758a7923701054886117b4a338928cc84ce71a638b4fe1a2fc52671052d27"
+      sha256: d32dcaf08e6f37043cf18176a139fe8f19c02fe288747d04caaf5e1ba43acf74
       url: "https://pub.dev"
     source: hosted
-    version: "0.4.2"
+    version: "0.5.0"
+  scene3d:
+    dependency: transitive
+    description:
+      name: scene3d
+      sha256: "358a720aad3960eabe18959f3185249ab458078c68b737e1f686c12c1ede4fb8"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.25.0"
+  scene_core:
+    dependency: transitive
+    description:
+      name: scene_core
+      sha256: "87c2e93cd1c5ec522740299d813172992e2d3c7c350bc0e8313e429be7583b4a"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.25.0"
+  scene_text:
+    dependency: transitive
+    description:
+      name: scene_text
+      sha256: "78e1b5233c3a2621c4b2bf945d303f10cd13ee359733b6a6744251d46ad650e5"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.0"
   scrollable_positioned_list:
     dependency: transitive
     description:
@@ -903,5 +935,5 @@ packages:
     source: hosted
     version: "2.2.4"
 sdks:
-  dart: ">=3.13.2 <4.0.0"
-  flutter: ">=3.47.0"
+  dart: ">=3.13.5 <4.0.0"
+  flutter: ">=3.47.6"

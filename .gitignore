@@ -34,3 +34,6 @@ migrate_working_dir/
 .config/
 # Widget Preview related
 .widget_preview/
+
+# Claude Code
+.claude/

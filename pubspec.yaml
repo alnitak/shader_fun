@@ -3,7 +3,7 @@ description: >-
   Run and experiment with Shadertoy GLSL shaders in Flutter. Features
   multi-pass ping-pong buffers, audio/mic reactive visualizers, 
   GPU sounds, and live interactive widget textures.
-version: 1.0.3
+version: 1.1.0
 homepage: https://github.com/alnitak/shader_fun
 maintainer: Marco Bavagnoli (@alnitak)
 platforms:
@@ -21,27 +21,39 @@ topics:
   - gpu-sound
 
 environment:
-  sdk: ^3.13.2
-  # 3.47.0 is the first stable carrying the Flutter GPU support this package
-  # needs (render-to-mip-level, flutter/flutter#187685), so the floor is a
-  # truthful minimum rather than the pana-scoring compromise it used to be.
-  # Master builds numbered 3.47.0-1.0.pre.N sort below it and are excluded.
-  flutter: ">=3.47.0"
+  sdk: ^3.13.5
+  # 3.47 is the first stable carrying the Flutter GPU support this package
+  # needs (render-to-mip-level, flutter/flutter#187685), and 3.47.6 the first
+  # that flutter_scene 0.25.1 accepts (it needs the Dart 3.13.5 that ships
+  # with it). Master builds numbered 3.47.0-1.0.pre.N sort below it and are
+  # excluded.
+  flutter: ">=3.47.6"
 
 dependencies:
   flutter:
     sdk: flutter
-  flutter_recorder: ^2.0.8
+  flutter_recorder: ^2.1.0
     # path: ../flutter_recorder
-  flutter_scene: ^0.24.5
-    # path: ../../tmp/flutter_scene/packages/flutter_scene
-  flutter_soloud: ^5.3.2
+  flutter_scene: ^0.25.1
+  flutter_soloud: ^5.6.1
     # path: ../flutter_soloud
   flat_buffers: ^25.9.23
   hooks: ^2.0.0
   image: ^4.13.1
   listen: ^1.0.1
-  material_ui: ^1.11.1
+  material_ui: ^1.12.0
+  # scene_core and scene3d are held to one release: shader_fun imports
+  # libraries from their lib/src/, which any release may move or change.
+  # flutter_scene pins both exactly, so pub only picks a flutter_scene built on
+  # these. (A range rather than a bare version, which `pub publish` warns
+  # about.) Raise all three together, after checking those imports still hold.
+  #
+  # The engine's GPU layer (WebGL2, WebGPU, Impeller), which the renderer draws
+  # through.
+  scene_core: ">=0.25.0 <0.25.1"
+  # The engine's shader build, for the step that translates a shader bundle to
+  # the WGSL the WebGPU backend runs. Only the build hook uses it.
+  scene3d: ">=0.25.0 <0.25.1"
   vector_math: ^2.4.4
   web: ^1.1.0
 

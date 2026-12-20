@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shader_fun/shader_fun.dart';
@@ -146,22 +147,65 @@ void main() {
       controller.dispose();
     });
 
-    test(
-      'wrapSoundShaderGlsl uses sample rounding and includes biased st_texture',
-      () {
-        const soundCode = '''
+    test('wrapSoundShaderGlsl counts samples exactly and includes biased st_texture', () {
+      const soundCode = '''
 vec2 mainSound( int samp, float time ) {
     return texture(iChannel0, vec2(0.5), 0.0).xy;
 }
 ''';
-        final wrapped = ImpellerCompiler.wrapSoundShaderGlsl(soundCode);
-        expect(wrapped, contains('round(iBlockOffset * iSampleRate)'));
-        expect(
-          wrapped,
-          contains('vec4 st_texture(sampler2D s, vec2 uv, float bias)'),
-        );
-      },
-    );
+      final wrapped = ImpellerCompiler.wrapSoundShaderGlsl(soundCode);
+      // One float cannot count samples past 2^24 (six minutes at 44.1 kHz):
+      // the first sample of the block comes as two 16-bit halves instead.
+      expect(wrapped, isNot(contains('iBlockOffset * iSampleRate')));
+      expect(
+        wrapped,
+        contains(
+          'int samp = int(pixelIndex) + int(iBlockSampleHi) * 65536 + int(iBlockSampleLo);',
+        ),
+      );
+      // The halves take the std140 padding after iSampleRate, so the block
+      // keeps its layout.
+      expect(
+        wrapped,
+        matches(
+          RegExp(
+            r'float iSampleRate;\s+float iBlockSampleLo;\s+float iBlockSampleHi;\s+vec3 iChannelResolution\[4\];',
+          ),
+        ),
+      );
+      expect(wrapped, contains('#define iBlockOffset iTime'));
+      expect(
+        wrapped,
+        contains('vec4 st_texture(sampler2D s, vec2 uv, float bias)'),
+      );
+    });
+
+    test('blockSampleHalves recombines exactly, negative samples included', () {
+      const samples = [
+        0,
+        1,
+        65535,
+        65536,
+        65537,
+        16777217, // 2^24 + 1: one float no longer holds it
+        2063880000, // 13 hours at 44.1 kHz
+        2147483647,
+        -1,
+        -44100,
+        -65536,
+        -65537,
+      ];
+      for (final n in samples) {
+        final (lo, hi) = ImpellerCompiler.blockSampleHalves(n);
+        // What the wrapper computes: int(hi) * 65536 + int(lo)
+        expect(hi.toInt() * 65536 + lo.toInt(), n, reason: 'sample $n');
+        expect(lo, inInclusiveRange(0, 65535), reason: 'sample $n');
+        // Each half survives the trip through a 32-bit float uniform.
+        final asFloat = Float32List.fromList([lo, hi]);
+        expect(asFloat[0], lo, reason: 'sample $n');
+        expect(asFloat[1], hi, reason: 'sample $n');
+      }
+    });
 
     test('SoundPassEngine.detectReactivePass distinguishes static and reactive passes', () {
       final staticPass = ShaderPass(

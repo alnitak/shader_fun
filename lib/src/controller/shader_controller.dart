@@ -1,10 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' as flutter_foundation;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_soloud/flutter_soloud.dart' as sl;
 import 'package:listen/listen.dart' as listen;
 
 import '../audio/sound_pass_engine.dart';
@@ -52,10 +52,27 @@ class ShaderController
       }
     }
     _bindAudioChannelListener();
-    _initProjectChannels();
+    unawaited(_initInitialChannels());
 
-    // Perform initial compilation in background for all passes
-    compileAllPasses();
+    // Perform initial compilation in background for all passes. It waits
+    // for the end of the current turn: a caller who asks for a compile right
+    // after constructing the controller then gets that one compile, where
+    // starting here would have run two side by side.
+    scheduleMicrotask(() {
+      if (!_isDisposed && _compileAllGeneration == 0) compileAllPasses();
+    });
+  }
+
+  /// Loads the initial project's channels alongside its first compile. A
+  /// texture that arrives after the first frame was drawn would not show
+  /// while paused, so the frame is drawn again once it is there.
+  Future<void> _initInitialChannels() async {
+    final uploadsBefore = _textureUploadCount;
+    await _initProjectChannels();
+    if (_isDisposed || isPlaying || isCompiling) return;
+    if (_textureUploadCount != uploadsBefore) {
+      unawaited(renderSingleFrame());
+    }
   }
 
   TickerProvider? _vsync;
@@ -90,7 +107,16 @@ class ShaderController
 
   // Frame timing calculation
   double _lastTimestamp = 0.0;
-  final List<double> _fpsHistory = [];
+
+  /// The frame rates of the last frames, as a ring, averaged into
+  /// `iFrameRate`.
+  static const int _fpsWindow = 20;
+  final Float64List _fpsSamples = Float64List(_fpsWindow);
+  int _fpsSampleCount = 0;
+  int _fpsCursor = 0;
+
+  /// Textures handed to the GPU so far.
+  int _textureUploadCount = 0;
 
   // Getters
   ShaderProject get project => _project;
@@ -109,6 +135,9 @@ class ShaderController
 
   String? get activePassCode => activePass?.code;
   String? get imagePassCode => _project.imagePass?.code;
+
+  /// Whether the Image pass draws the picture. See [setImagePassEnabled].
+  bool get isImagePassEnabled => _project.imagePass?.enabled ?? false;
 
   double get time => _uniforms.time;
   int get frame => _uniforms.frame;
@@ -149,8 +178,24 @@ class ShaderController
     return compilePass(pass, codeOverride: codeToCompile);
   }
 
+  /// Counts the [compileAllPasses] calls, so a call can tell that a later
+  /// one has taken over.
+  int _compileAllGeneration = 0;
+  Future<bool>? _latestCompileAll;
+
   /// Compiles all enabled visual passes in the project (Buffer A..D, Image).
-  Future<bool> compileAllPasses() async {
+  ///
+  /// A call made while an earlier one is still compiling takes over from it:
+  /// the earlier call installs nothing and completes with the result of the
+  /// later one, so the controller always ends on the code as it last was.
+  Future<bool> compileAllPasses() {
+    final generation = ++_compileAllGeneration;
+    return _latestCompileAll = _compileAllPasses(generation);
+  }
+
+  Future<bool> _compileAllPasses(int generation) async {
+    bool superseded() => generation != _compileAllGeneration;
+
     isCompilingNotifier.value = true;
     notifyListeners();
 
@@ -161,8 +206,16 @@ class ShaderController
         (p) => p.enabled && p.type != PassType.common,
       );
 
-      final compiledBundles =
-          <({PassType passType, Uint8List bundleBytes, String fullCode})>[];
+      // Every pass is handed to the compiler before any result is awaited,
+      // so the passes compile side by side: one `impellerc` process each on
+      // desktop, and on the web the driver's parallel shader compiles. Each
+      // call still captures the custom uniform slots as they stand after its
+      // own pass registered, which is what the pre-built bundle hashes
+      // assume.
+      final pending =
+          <
+            ({ShaderPass pass, String fullCode, Future<CompileResult> result})
+          >[];
 
       for (final pass in visualPasses) {
         if (pass.code.trim().isEmpty) continue;
@@ -185,53 +238,66 @@ class ShaderController
           }
         }
 
-        final result = await ImpellerCompiler.compile(
-          shaderGlsl: pass.code,
-          vertexGlsl: pass.vertexCode,
-          commonGlsl: commonCode,
-          passType: pass.type,
-          mode: pass.mode,
-          customUniformSlots: _uniforms.customSlots,
-        );
-        if (!result.isSuccess) {
-          if (!_isDisposed) {
-            lastErrorNotifier.value =
-                '${pass.name}: ${result.errorMessage ?? "Shader compilation failed"}';
-            notifyListeners();
-          }
-          flutter_foundation.debugPrint(
-            'Shader error in ${pass.name}: ${result.errorMessage}',
-          );
-          return false;
-        }
-
-        if (result.bundleBytes != null) {
-          final fullCode = (commonCode != null && commonCode.isNotEmpty)
-              ? '$commonCode\n${pass.code}'
-              : pass.code;
-          compiledBundles.add((
-            passType: pass.type,
-            bundleBytes: result.bundleBytes!,
-            fullCode: fullCode,
-          ));
-        }
+        final fullCode = (commonCode != null && commonCode.isNotEmpty)
+            ? '$commonCode\n${pass.code}'
+            : pass.code;
+        pending.add((
+          pass: pass,
+          fullCode: fullCode,
+          result:
+              ImpellerCompiler.compile(
+                shaderGlsl: pass.code,
+                vertexGlsl: pass.vertexCode,
+                commonGlsl: commonCode,
+                passType: pass.type,
+                mode: pass.mode,
+                customUniformSlots: _uniforms.customSlots,
+              ).then<CompileResult>(
+                (result) => result,
+                onError: (Object e) =>
+                    CompileResult.error('Compilation exception: $e'),
+              ),
+        ));
       }
 
+      final results = await Future.wait([
+        for (final entry in pending) entry.result,
+      ]);
       if (_isDisposed) return false;
+      if (superseded()) return await _latestCompileAll!;
+
+      // Report the first failure in pass order, as a sequential compile did.
+      for (int i = 0; i < pending.length; i++) {
+        final result = results[i];
+        if (result.isSuccess) continue;
+        final pass = pending[i].pass;
+        if (!_isDisposed) {
+          lastErrorNotifier.value =
+              '${pass.name}: ${result.errorMessage ?? "Shader compilation failed"}';
+          notifyListeners();
+        }
+        flutter_foundation.debugPrint(
+          'Shader error in ${pass.name}: ${result.errorMessage}',
+        );
+        return false;
+      }
+
       while (_activeRenderFuture != null) {
         await _activeRenderFuture;
         if (_isDisposed) return false;
       }
+      if (superseded()) return await _latestCompileAll!;
 
-      for (final b in compiledBundles) {
-        await _renderer.loadShaderBundle(
-          b.bundleBytes,
-          passType: b.passType,
-          activeCode: b.fullCode,
+      for (int i = 0; i < pending.length; i++) {
+        await _renderer.loadCompiledShader(
+          results[i],
+          passType: pending[i].pass.type,
+          activeCode: pending[i].fullCode,
         );
       }
 
       if (_isDisposed) return false;
+      if (superseded()) return await _latestCompileAll!;
       lastErrorNotifier.value = null;
 
       // Reset playback state right before Frame 0 so buffers always initialize
@@ -266,7 +332,8 @@ class ShaderController
       flutter_foundation.debugPrint('Compilation exception: $e');
       return false;
     } finally {
-      if (!_isDisposed) {
+      // A call that was taken over leaves the flag to the one still running.
+      if (!_isDisposed && !superseded()) {
         isCompilingNotifier.value = false;
         notifyListeners();
       }
@@ -342,16 +409,14 @@ class ShaderController
       if (!_isDisposed) {
         lastErrorNotifier.value = null;
       }
-      if (result.bundleBytes != null) {
-        final fullCode = (commonCode != null && commonCode.isNotEmpty)
-            ? '$commonCode\n$codeToCompile'
-            : codeToCompile;
-        await _renderer.loadShaderBundle(
-          result.bundleBytes!,
-          passType: targetPass?.type ?? PassType.image,
-          activeCode: fullCode,
-        );
-      }
+      final fullCode = (commonCode != null && commonCode.isNotEmpty)
+          ? '$commonCode\n$codeToCompile'
+          : codeToCompile;
+      await _renderer.loadCompiledShader(
+        result,
+        passType: targetPass?.type ?? PassType.image,
+        activeCode: fullCode,
+      );
 
       if (_isDisposed) return false;
       await renderSingleFrame(force: true);
@@ -432,6 +497,47 @@ class ShaderController
     }
   }
 
+  /// Turns the Image pass on or off.
+  ///
+  /// With the Image pass off the shader draws no picture: [currentImage] is
+  /// cleared and the frames no longer cost GPU time. The Sound pass keeps
+  /// playing and time keeps running. Buffer passes still run every frame,
+  /// since the sound may read them. Use it when only a shader's sound is
+  /// wanted.
+  ///
+  /// To start without the picture, turn the pass off before the project is
+  /// compiled (`project.imagePass!.enabled = false`): its compile is skipped
+  /// too. Turning it on later compiles it then. The result is false when
+  /// that compile fails, and the pass stays off.
+  Future<bool> setImagePassEnabled(bool enabled) async {
+    final pass = _project.imagePass;
+    if (pass == null) return false;
+    if (pass.enabled == enabled) return true;
+    if (!enabled) {
+      pass.enabled = false;
+      final image = currentImageNotifier.value;
+      currentImageNotifier.value = null;
+      image?.dispose();
+      notifyListeners();
+      return true;
+    }
+    pass.enabled = true;
+    final gpuRenderer = _renderer.gpuRenderer;
+    if ((gpuRenderer.isGpuAvailable || gpuRenderer.isInitializing) &&
+        !gpuRenderer.hasPassPipeline(PassType.image)) {
+      // compilePass draws a frame once the pipeline is in.
+      final compiled = await compilePass(pass);
+      if (!compiled && !_isDisposed) {
+        pass.enabled = false;
+        notifyListeners();
+      }
+      return compiled;
+    }
+    if (!isPlaying && !isCompiling) unawaited(renderSingleFrame());
+    notifyListeners();
+    return true;
+  }
+
   /// Sets the GLSL code of the Image pass.
   void setImagePassCode(String code) {
     final pass = _project.imagePass;
@@ -476,10 +582,11 @@ class ShaderController
     int? activePassIndex,
   }) async {
     _rewindGeneration++;
+    // The outgoing project's channels are not disposed with it (it may be
+    // loaded again), so their tracks are stopped here. Only shader_fun's own
+    // sources go: the app's other SoLoud sounds and filters stay as they are.
     try {
-      if (sl.SoLoud.instance.isInitialized) {
-        await sl.SoLoud.instance.disposeAllSources();
-      }
+      await SoLoudAudioChannel.releaseAllAudio();
     } catch (_) {}
     try {
       _soundPassEngine?.stop();
@@ -630,6 +737,9 @@ class ShaderController
     await _uploadTextureChannel(channelIndex, channel);
 
     targetPass.setChannel(channelIndex, channel);
+    if (!isPlaying) {
+      unawaited(renderSingleFrame());
+    }
     notifyListeners();
   }
 
@@ -704,15 +814,21 @@ class ShaderController
       if (channel is SoLoudAudioChannel &&
           channel.src != null &&
           channel.src!.isNotEmpty) {
-        channel.initAudio(src: channel.src).then((_) {
+        channel.initAudio(src: channel.src, paused: !isPlaying).then((_) {
           if (!isPlaying) {
             channel.pause();
           }
+          // The track has moved to this channel.
+          if (!_isDisposed) _bindAudioChannelListener();
         });
       } else if (channel is MicAudioChannel) {
         channel.startListening();
       } else if (channel is TextureChannel) {
-        _uploadTextureChannel(channelIndex, channel);
+        _uploadTextureChannel(channelIndex, channel).then((_) {
+          if (!_isDisposed && !isPlaying) {
+            renderSingleFrame();
+          }
+        });
       } else if (channel == null) {
         _renderer.gpuRenderer.removeTextureChannel(channelIndex);
       }
@@ -895,7 +1011,8 @@ class ShaderController
     _uniforms.date = DateTime.now();
     _uniforms.channelTime = List<double>.filled(4, 0.0);
     _lastTimestamp = 0.0;
-    _fpsHistory.clear();
+    _fpsSampleCount = 0;
+    _fpsCursor = 0;
     _renderer.clearAudio();
     _keyboard.reset();
     _renderer.gpuRenderer.clearPingPongBuffers();
@@ -1038,14 +1155,18 @@ class ShaderController
     }
 
     if (dt > 0.0) {
-      final currentFps = 1.0 / dt;
-      _fpsHistory.add(currentFps);
-      if (_fpsHistory.length > 20) {
-        _fpsHistory.removeAt(0);
+      _fpsSamples[_fpsCursor] = 1.0 / dt;
+      _fpsCursor = (_fpsCursor + 1) % _fpsWindow;
+      if (_fpsSampleCount < _fpsWindow) _fpsSampleCount++;
+      double sum = 0.0;
+      for (int i = 0; i < _fpsSampleCount; i++) {
+        sum += _fpsSamples[i];
       }
-      final avgFps = _fpsHistory.reduce((a, b) => a + b) / _fpsHistory.length;
-      _uniforms.frameRate = avgFps;
+      _uniforms.frameRate = sum / _fpsSampleCount;
     }
+
+    // iDate is the wall clock, so it keeps running while the shader plays.
+    _uniforms.date = DateTime.now();
 
     final audioChannel = _findActiveAudioChannel();
     if (audioChannel is SoLoudAudioChannel) {
@@ -1059,14 +1180,21 @@ class ShaderController
     if (_isRenderingFrame) return;
     _isRenderingFrame = true;
     try {
-      await renderSingleFrame();
-      if (_isDisposed || !isPlaying) return;
-      _uniforms.frame++;
-      if (_project.hasSoundPass &&
+      bool soundStreaming() =>
+          _project.hasSoundPass &&
           _project.soundPass!.enabled &&
           _soundPassEngine != null &&
-          _soundPassEngine!.isStreaming) {
-        await _soundPassEngine!.onFrameRendered();
+          _soundPassEngine!.isStreaming;
+      // The sound first: a slow frame should start with a full buffer.
+      if (soundStreaming()) await _soundPassEngine!.beforeFrameRendered();
+      if (_isDisposed || !isPlaying) return;
+      final frameClock = Stopwatch()..start();
+      await renderSingleFrame();
+      frameClock.stop();
+      if (_isDisposed || !isPlaying) return;
+      _uniforms.frame++;
+      if (soundStreaming()) {
+        await _soundPassEngine!.onFrameRendered(frameTime: frameClock.elapsed);
       }
     } finally {
       _isRenderingFrame = false;
@@ -1083,13 +1211,20 @@ class ShaderController
   }
 
   Future<void> _initProjectChannels() async {
-    for (final pass in _project.passes) {
+    final project = _project;
+    // A channel takes a while to load, and by then the controller may have
+    // been disposed, or given another project whose channels are loading.
+    bool stale() => _isDisposed || !identical(project, _project);
+
+    for (final pass in project.passes) {
       for (int i = 0; i < pass.channels.length; i++) {
         final ch = pass.channels[i];
         if (ch is SoLoudAudioChannel) {
           if (ch.src != null && ch.src!.isNotEmpty) {
             try {
-              await ch.initAudio(src: ch.src);
+              // Started paused, the track is not heard before the pause.
+              await ch.initAudio(src: ch.src, paused: !isPlaying);
+              if (stale()) return;
               if (!isPlaying) {
                 await ch.pause();
               }
@@ -1116,6 +1251,7 @@ class ShaderController
             );
           }
         }
+        if (stale()) return;
       }
     }
     _bindAudioChannelListener();
@@ -1166,18 +1302,27 @@ class ShaderController
     }
 
     if (rawRgba != null && w != null && h != null) {
+      // The GPU may still be starting up: WebGPU acquires its device
+      // asynchronously, and a texture uploaded before that would be dropped.
+      if (!await _renderer.gpuRenderer.ensureInitialized()) return;
+      if (_isDisposed || channel.isDisposed) return;
+
       // In shaders, vflip = true (the default) displays textures right-side up,
       // while vflip = false inverts the texture vertically. Because st_texture
       // inverts sampling Y (1.0 - uv.y) to match Impeller/Metal/Vulkan top-left
       // origins, uploading rawRgba as-is corresponds to right-side up (vflip = true).
       // When vflip = false, we invert the vertical rows to display it upside down.
       final bytesToUpload = channel.vflip ? rawRgba : flipY(rawRgba, w, h);
-      _renderer.gpuRenderer.uploadTextureChannel(
+      // Stored per channel, so two passes can hold different images in the
+      // same iChannel slot.
+      final texture = _renderer.gpuRenderer.uploadTextureChannel(
         channelIndex,
         bytesToUpload,
         w,
         h,
+        channel: channel,
       );
+      if (texture != null) _textureUploadCount++;
     }
   }
 
@@ -1194,12 +1339,43 @@ class ShaderController
   }
 
   void _onAudioDataUpdated() {
+    // While the ticker runs, its next tick draws the new audio data. Drawing
+    // here as well would add frames between ticks: wasted GPU work, and
+    // feedback buffers stepped more than once per displayed frame.
+    if (_ticker?.isActive ?? false) return;
     if (isPlaying && !_isRendering && !_isDisposed) {
       renderSingleFrame();
     }
   }
 
+  bool _projectUsesKeyboard() {
+    for (final pass in _project.passes) {
+      for (final channel in pass.channels) {
+        if (channel is KeyboardChannel) return true;
+      }
+    }
+    return false;
+  }
+
+  /// The audio channel that fills the audio texture and follows play and
+  /// pause: the first one of the active pass, or else of any pass. A music
+  /// channel without a track gives way to the one that holds the track,
+  /// since only one track plays at a time: showing another pass with a
+  /// music input of its own, or one that has no file, would otherwise
+  /// silence the texture and leave the track playing through a pause.
   AudioChannel? _findActiveAudioChannel() {
+    final first = _firstAudioChannel();
+    if (first is SoLoudAudioChannel && !first.hasTrack) {
+      for (final pass in _project.passes) {
+        for (final ch in pass.channels) {
+          if (ch is SoLoudAudioChannel && ch.hasTrack) return ch;
+        }
+      }
+    }
+    return first;
+  }
+
+  AudioChannel? _firstAudioChannel() {
     final active = activePass;
     if (active != null) {
       for (final ch in active.channels) {
@@ -1238,9 +1414,7 @@ class ShaderController
       if (audio == null) {
         _renderer.clearAudio();
       }
-      final hasKeyboard = _project.passes.any(
-        (p) => p.channels.any((c) => c is KeyboardChannel),
-      );
+      final hasKeyboard = _projectUsesKeyboard();
       if (!hasKeyboard) {
         _renderer.clearKeyboard();
       }
@@ -1250,9 +1424,12 @@ class ShaderController
         activePass: activePass,
         activeAudioChannel: audio,
         keyboardData: hasKeyboard ? _keyboard.pixelData : null,
+        keyboardRevision: hasKeyboard ? _keyboard.revision : null,
       );
       _keyboard.endFrame();
-      if (_isDisposed) {
+      // A frame that was in flight when the Image pass was turned off is not
+      // shown.
+      if (_isDisposed || _project.imagePass?.enabled == false) {
         img?.dispose();
         return;
       }

@@ -2,18 +2,46 @@ import 'dart:typed_data';
 
 import '../core/shader_types.dart';
 
-/// Result of an `impellerc` shader compilation.
+/// Result of a shader compilation.
+///
+/// A success carries the compiled shaders in one of two forms: the bytes of a
+/// `.shaderbundle` ([bundleBytes]), or the asset key of a bundle the build
+/// compiled ahead of time ([bundleAssetKey]).
 class CompileResult {
-  const CompileResult.success(this.bundleBytes)
+  /// The shaders compiled to the `.shaderbundle` in [bundleBytes].
+  const CompileResult.success(Uint8List this.bundleBytes, {this.shaderLibrary})
     : isSuccess = true,
+      bundleAssetKey = null,
       errorMessage = null;
 
-  const CompileResult.error(this.errorMessage)
+  /// The shaders are the pre-built bundle asset at [bundleAssetKey], to be
+  /// loaded by key. The WebGPU backend runs shaders only this way, from the
+  /// WGSL the build generated next to the bundle.
+  const CompileResult.prebuilt(String this.bundleAssetKey, {this.shaderLibrary})
+    : isSuccess = true,
+      bundleBytes = null,
+      errorMessage = null;
+
+  const CompileResult.error(String this.errorMessage)
     : isSuccess = false,
-      bundleBytes = null;
+      bundleBytes = null,
+      bundleAssetKey = null,
+      shaderLibrary = null;
 
   final bool isSuccess;
+
+  /// The compiled `.shaderbundle`, unless the result names a pre-built one.
   final Uint8List? bundleBytes;
+
+  /// The asset key of the pre-built `.shaderbundle`, when the result is one.
+  final String? bundleAssetKey;
+
+  /// The GPU shader library the compiler built while checking the shaders,
+  /// where compiling happens on the GPU the app draws with (the web). The
+  /// renderer adopts it rather than building the same shaders a second time.
+  /// Opaque outside the renderer.
+  final Object? shaderLibrary;
+
   final String? errorMessage;
 }
 
@@ -65,10 +93,32 @@ void main() {
     return _frameInfoMembersRegex.hasMatch(clean);
   }
 
+  static final List<RegExp> _channelRegexes = List<RegExp>.generate(
+    4,
+    (i) => RegExp('\\biChannel$i\\b'),
+    growable: false,
+  );
+
   /// Returns true if [code] references `iChannel$channelIndex` outside of comments.
   static bool shaderUsesChannel(String code, int channelIndex) {
     final clean = code.replaceAll(_commentRegex, '');
+    if (channelIndex >= 0 && channelIndex < _channelRegexes.length) {
+      return _channelRegexes[channelIndex].hasMatch(clean);
+    }
     return RegExp('\\biChannel$channelIndex\\b').hasMatch(clean);
+  }
+
+  /// The channels [code] references outside of comments, as a bit mask: bit N
+  /// is set when `iChannelN` appears. Scans [code] once for all four.
+  static int channelUsageMask(String code) {
+    // No channel can be named in source that never spells the prefix.
+    if (!code.contains('iChannel')) return 0;
+    final clean = code.replaceAll(_commentRegex, '');
+    var mask = 0;
+    for (int i = 0; i < _channelRegexes.length; i++) {
+      if (_channelRegexes[i].hasMatch(clean)) mask |= 1 << i;
+    }
+    return mask;
   }
 
   static final _customUniformRegex = RegExp(
@@ -311,11 +361,27 @@ void main() {
     return sb.toString();
   }
 
+  /// The first sample of a sound block as the `(iBlockSampleLo,
+  /// iBlockSampleHi)` pair the sound wrappers read: `hi * 65536 + lo ==
+  /// sample`, with `lo` in `0 .. 65535`. Both halves are exact in a 32-bit
+  /// float, for negative samples too.
+  static (double lo, double hi) blockSampleHalves(int sample) {
+    final hi = (sample / 65536).floor();
+    return ((sample - hi * 65536).toDouble(), hi.toDouble());
+  }
+
   /// Wraps user sound shader GLSL with Vulkan GLSL 4.60 headers, uniform buffers,
   /// optional samplers, macros, and standard main() entry point for PassType.sound.
   /// Generates sample coordinates:
-  /// samp = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * 256.0 + iBlockOffset * iSampleRate
+  /// samp = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * 256.0 + the block's first sample
   /// time = float(samp) / iSampleRate
+  ///
+  /// The block's first sample is read from `iBlockSampleLo` and
+  /// `iBlockSampleHi`, its low and high 16 bits, which sit in the std140
+  /// padding after `iSampleRate`. Each half is exact in a float, so `samp`
+  /// stays exact up to 2^31 samples (13 hours at 44.1 kHz). One float,
+  /// `iBlockOffset * iSampleRate`, stops telling neighbouring samples apart
+  /// after 2^24 of them, about six minutes.
   static String wrapSoundShaderGlsl(
     String userGlsl, {
     String? commonGlsl,
@@ -334,6 +400,8 @@ layout(std140, set = 0, binding = 0) uniform FrameInfo {
     vec4 iMouse;
     vec4 iDate;
     float iSampleRate;
+    float iBlockSampleLo;
+    float iBlockSampleHi;
     vec3 iChannelResolution[4];
     vec4 iCustom[$kMaxCustomUniformSlots];
 };
@@ -389,7 +457,7 @@ $sanitizedUserGlsl
     sb.writeln('''
 void main() {
     float pixelIndex = floor(gl_FragCoord.x) + floor(gl_FragCoord.y) * float($textureWidth);
-    int samp = int(pixelIndex + round(iBlockOffset * iSampleRate));
+    int samp = int(pixelIndex) + int(iBlockSampleHi) * 65536 + int(iBlockSampleLo);
     float time = float(samp) / iSampleRate;
 
     vec2 sound = $callMainSound;
@@ -461,6 +529,11 @@ void main() {
   }
 
   /// Computes a deterministic 16-hex-character hash for a prepared (vertex, fragment) GLSL pair.
+  ///
+  /// The build hook computes it on the VM to name a bundle, and the app
+  /// computes it again to find that bundle, on the web as well (the WGSL of a
+  /// shader is looked up by it). So it must come out the same from the VM,
+  /// dart2js and dart2wasm, see [_mul32].
   static String computeBundleHash({
     required String vertexGlsl,
     required String fragmentGlsl,
@@ -472,12 +545,21 @@ void main() {
     int h2 = 0x01000193;
     for (int i = 0; i < combined.length; i++) {
       final c = combined.codeUnitAt(i);
-      h1 ^= c;
-      h1 = (h1 * 0x01000193) & 0xFFFFFFFF;
-      h2 ^= (c ^ (i & 0xFF));
-      h2 = (h2 * 0x811c9dc5) & 0xFFFFFFFF;
+      h1 = _mul32((h1 ^ c) & 0xFFFFFFFF, 0x01000193);
+      h2 = _mul32((h2 ^ c ^ (i & 0xFF)) & 0xFFFFFFFF, 0x811c9dc5);
     }
     return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+  }
+
+  /// The low 32 bits of [a] times [b], both below 2^32.
+  ///
+  /// Multiplied in two halves so that no intermediate value passes 2^53:
+  /// dart2js holds an int in a double, where the plain product of two 32-bit
+  /// values loses its low bits and the hash would differ from the VM's.
+  static int _mul32(int a, int b) {
+    final low = (a & 0xFFFF) * b;
+    final high = (((a >> 16) * b) & 0xFFFF) << 16;
+    return (low + high) & 0xFFFFFFFF;
   }
 
   /// Asset key under `flutter_scene_generated/` for a pre-compiled shader bundle.

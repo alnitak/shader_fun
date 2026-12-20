@@ -3,9 +3,20 @@ import 'dart:io';
 
 import 'shader_compiler_core.dart';
 
+String? _cachedImpellercPath;
+
 /// Locates the `impellerc` offline compiler binary from environment variables,
 /// the running Dart SDK's enclosing Flutter SDK, system `PATH`, or common install paths.
+///
+/// The search can spawn a process and walk the SDK's artifact cache, so its
+/// result is kept for as long as the binary stays where it was found.
 String? findImpellercBinary() {
+  final cached = _cachedImpellercPath;
+  if (cached != null && File(cached).existsSync()) return cached;
+  return _cachedImpellercPath = _locateImpellercBinary();
+}
+
+String? _locateImpellercBinary() {
   // 1. Check FLUTTER_ROOT environment variable
   try {
     final flutterRoot = Platform.environment['FLUTTER_ROOT'];

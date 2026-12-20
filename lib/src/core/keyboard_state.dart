@@ -23,6 +23,7 @@ class ShaderKeyboardState {
   // 256 columns * 3 rows * 4 bytes (RGBA8) = 3072 bytes
   final Uint8List _pixelData = Uint8List(256 * 3 * 4);
   bool _dirty = true;
+  int _revision = 0;
 
   void _initPixelData() {
     for (int i = 0; i < 256 * 3; i++) {
@@ -106,7 +107,18 @@ class ShaderKeyboardState {
     return _pixelData;
   }
 
+  /// Changes whenever the contents of [pixelData] do, so the texture is
+  /// uploaded again only after a key event.
+  int get revision {
+    if (_dirty) {
+      _syncPixelData();
+      _dirty = false;
+    }
+    return _revision;
+  }
+
   void _syncPixelData() {
+    _revision++;
     for (int k = 0; k < 256; k++) {
       final toggleVal = _keyToggle[k];
       final pressVal = _keyPressed[k];
