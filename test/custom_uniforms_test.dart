@@ -79,6 +79,40 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(wrapped, contains('// uniform float progress;'));
     });
 
+    test('a blank line before a declaration does not keep it in place', () {
+      // With the indent matched by `\s*`, the blank line became part of the
+      // match and the `// ` landed on it, so the declaration stayed and the
+      // #define turned it into `uniform vec4 (iCustom[0]);`.
+      const glsl = '''
+// Parameters.
+
+uniform vec4 uScene;
+  uniform float uLevel;
+
+
+\tuniform vec2 uPan;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = uScene * uLevel + vec4(uPan, 0.0, 0.0);
+}
+''';
+      final extracted = ImpellerCompiler.extractCustomUniforms(glsl);
+      expect([for (final u in extracted) u.name], ['uScene', 'uLevel', 'uPan']);
+
+      final wrapped = ImpellerCompiler.wrapShaderGlsl(glsl);
+      final lines = wrapped.split('\n');
+      for (final name in ['uScene', 'uLevel', 'uPan']) {
+        final decl = lines.where(
+          (l) => RegExp('uniform\\s+\\w+\\s+$name\\b').hasMatch(l),
+        );
+        expect(decl, isNotEmpty, reason: name);
+        for (final l in decl) {
+          expect(l.trimLeft(), startsWith('// '), reason: l);
+        }
+      }
+      // The blank lines are kept as they were.
+      expect(wrapped, contains('// Parameters.\n\n// uniform vec4 uScene;'));
+    });
+
     test('ShaderController setUniform updates uniforms without error', () {
       final project = ShaderProject(
         name: 'Uniform Test',

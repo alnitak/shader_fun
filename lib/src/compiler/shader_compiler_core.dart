@@ -121,8 +121,11 @@ void main() {
     return mask;
   }
 
+  // The indent is `[ \t]*`, not `\s*`: `\s` also takes line breaks, so a
+  // blank line before a declaration would become part of the match, and the
+  // `// ` that comments the declaration out would land on the blank line.
   static final _customUniformRegex = RegExp(
-    r'^\s*uniform\s+(float|int|vec2|vec3|vec4)\s+([a-zA-Z0-9_]+)\s*;',
+    r'^[ \t]*uniform\s+(float|int|vec2|vec3|vec4)\s+([a-zA-Z0-9_]+)\s*;',
     multiLine: true,
   );
 

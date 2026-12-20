@@ -110,8 +110,9 @@ layout(std140) uniform FrameInfo {
 
   String sanitizeUniforms(String code) {
     return code.replaceAllMapped(
+      // `[ \t]*`, not `\s*`: see ShaderCompilerCore._customUniformRegex.
       RegExp(
-        r'^\s*uniform\s+(float|int|vec2|vec3|vec4)\s+([a-zA-Z0-9_]+)\s*;',
+        r'^[ \t]*uniform\s+(float|int|vec2|vec3|vec4)\s+([a-zA-Z0-9_]+)\s*;',
         multiLine: true,
       ),
       (m) => '// ${m.group(0)}',

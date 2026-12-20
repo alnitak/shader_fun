@@ -319,4 +319,42 @@ void main() {
     expect(fragGlslDecoded, isNot(contains('binding = 0')));
     expect(fragGlslDecoded, isNot(contains('set = 0')));
   });
+
+  test('WebGL2 GLSL comments out a uniform after a blank line', () async {
+    // The declarations live in Common, after a blank line: with the indent
+    // matched by `\s*` the `// ` landed on the blank line and the
+    // declaration stayed, turned by its #define into
+    // `uniform vec4 (iCustom[0]);`.
+    const common = '''
+// Parameters.
+
+uniform vec4 uScene;
+
+
+  uniform float uLevel;
+''';
+    const image = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = uScene * uLevel;
+}
+''';
+    final result = await web_compiler.runImpellerCompile(
+      quadVertexShader: '',
+      wrappedFragGlsl: image,
+      rawUserGlsl: image,
+      rawCommonGlsl: common,
+    );
+    expect(result.isSuccess, isTrue, reason: result.errorMessage);
+
+    final bundle = sbg.ShaderBundle(result.bundleBytes!);
+    final frag = bundle.shaders!.firstWhere((s) => s.name == 'ShaderFragment');
+    final glsl = utf8.decode(frag.openglEs!.shader!);
+    expect(glsl, contains('#define uScene (iCustom[0])'));
+    expect(glsl, contains('#define uLevel (iCustom[1].x)'));
+    for (final line in glsl.split('\n')) {
+      if (RegExp(r'uniform\s+(vec4|float)\s+u(Scene|Level)\b').hasMatch(line)) {
+        expect(line.trimLeft(), startsWith('// '), reason: line);
+      }
+    }
+  });
 }
