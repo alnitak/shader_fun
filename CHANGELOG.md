@@ -19,6 +19,7 @@
 - fix: a sound pass that reacts to uniforms or channels no longer drops out when the picture is expensive to draw (a flash of lightning in a large window, for example). Frames now wait for the GPU instead of queueing up ahead of the sound, and the sound is buffered further ahead while frames are slow
 - fix: `samp` in a sound shader stays exact for 13 hours of playback at 44.1 kHz (12 hours at 48 kHz). It used to lose precision after six minutes, which turned noise dull and gritty. `time` is still a 32-bit float: compute long-running phases and noise from `samp`
 - example: *Dancing Flutter* really dances. It finds the beat of the track and lands its hops on it; the bass sets how big it moves, the mids drive its steps and twists, the highs wave its arms, and the disco floor lights up with the spectrum. It also draws far faster: 60 fps where it used to run at 10 to 30. To dance to another song, pick it on the `Image` pass's `iChannel0`
+- example: *GPU Sound 2: Il volo del calabrone* plays the real Flight of the Bumblebee: the whole piece, 101 bars read from a public-domain piano score, with its chords and dynamics. The bee on screen follows the melody. It now runs at full frame rate with WebGPU too
 
 ## 1.0.3 (24 Nov 2026)
 - Feed reactive sound passes through a flutter_soloud realtime stream
